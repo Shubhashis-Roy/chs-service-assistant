@@ -17,6 +17,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     timeoutMs: 1000,
     maxRetries: 3,
     maxRequestsPerMinute: 14,
+    nowOverride: "",
     paths: { sampleData: "/tmp", data: "/tmp", logs: "/tmp", recordings: "/tmp" },
     ...overrides,
   };

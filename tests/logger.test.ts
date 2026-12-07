@@ -116,3 +116,21 @@ describe("replay logging", () => {
     });
   });
 });
+
+describe("prompt version", () => {
+  it("appears in the run log for every call", async () => {
+    const config = testConfig();
+    config.paths = { ...config.paths, logs: tmp, recordings: tmp };
+    const logger = createRunLogger(tmp, "run-4");
+    const instance = createLlmClient({
+      config,
+      provider: fakeProvider([textResult("ok")]),
+      logger,
+      promptVersion: "abc123def456",
+      rateLimiter: { acquire: async () => undefined },
+    });
+
+    await instance.generateText({ step: "chat", prompt: "hi" });
+    expect(logger.read().at(-1)).toMatchObject({ promptVersion: "abc123def456" });
+  });
+});

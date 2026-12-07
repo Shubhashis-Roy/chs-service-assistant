@@ -43,6 +43,8 @@ export type ChatTurn =
 export interface ProviderRequest {
   step: LlmStep;
   model: string;
+  /** Identifies the prompt set used. Part of the recording key and the log. */
+  promptVersion?: string;
   system?: string;
   turns: ChatTurn[];
   /** When set, the provider must return JSON matching this schema. */

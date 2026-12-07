@@ -32,6 +32,9 @@ function digest(value: string | Uint8Array): string {
 function describeRequest(request: ProviderRequest): unknown {
   return {
     step: request.step,
+    // Changing a prompt changes the key, so an edited prompt can never be
+    // answered by a recording made with the old wording.
+    promptVersion: request.promptVersion ?? null,
     system: request.system ?? null,
     turns: request.turns.map((turn) => {
       if (turn.role === "tool") return { role: "tool", results: turn.results };

@@ -23,8 +23,10 @@ next-env.d.ts
 !/data/.gitkeep
 /logs/*
 !/logs/.gitkeep
-/recordings/*
-!/recordings/.gitkeep
+
+# recordings ARE committed: they are what lets a reviewer run the whole
+# project with LLM_MODE=replay, with no API key and no network. They hold a
+# sha256 of each attached file, never the bytes, and never a key.
 
 # misc
 .DS_Store

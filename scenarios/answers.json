@@ -1,0 +1,10 @@
+{
+  "_readme": "Scripted customer replies for scripts/scenarios.ts. One array per scenario id; each string is sent as the next customer message while the ticket still needs information. Left empty on purpose - fill these in yourself after listening to the voice notes, so nothing here is invented.",
+  "S1": [],
+  "S2": [],
+  "S3": [],
+  "S4": [],
+  "S5": [],
+  "S6": [],
+  "S7": []
+}

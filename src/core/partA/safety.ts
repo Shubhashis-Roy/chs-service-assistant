@@ -1,0 +1,174 @@
+import { EMERGENCY_LINE } from "../shared/config.ts";
+import { applyFacts, addNote, type CaseState } from "./caseState.ts";
+import { fallbackMessage } from "./fallbacks.ts";
+import { digitsOnly, normaliseDigits } from "./guardrails.ts";
+
+/**
+ * Safety does not depend on the model noticing. If the customer says "burning
+ * smell" and the model classifies it as P3, the keyword check overrides it:
+ * a missed P1 is the worst outcome this system can produce, and a wrongly
+ * escalated ticket only costs a dispatcher a phone call.
+ */
+
+/** Single words or phrases that are a safety risk on their own. */
+const DIRECT_RISK = [
+  // English
+  "smoke",
+  "smoking",
+  "burning smell",
+  "burnt smell",
+  "smell of burning",
+  "burning",
+  "sparks",
+  "sparking",
+  "fire",
+  "flames",
+  "gas smell",
+  "smell of gas",
+  "gas leak",
+  "refrigerant leak",
+  "refrigerant smell",
+  "ammonia smell",
+  "electric shock",
+  "shock from",
+  // Romanised Hindi / Urdu
+  "dhuan",
+  "dhuaan",
+  "dhooan",
+  "jalne ki bu",
+  "jalne ki boo",
+  "jal raha",
+  "aag lag",
+  "chingari",
+  "gas ki bu",
+  "gas leak ho",
+  "karant",
+  // Arabic
+  "دخان",
+  "رائحة احتراق",
+  "رائحة حريق",
+  "حريق",
+  "شرر",
+  "تسرب غاز",
+  "رائحة غاز",
+  "تسرب فريون",
+  "صعقة كهربائية",
+  // Hindi
+  "धुआं",
+  "धुआँ",
+  "जलने की",
+  "आग लग",
+  "चिंगारी",
+  "गैस की",
+  "गैस रिसाव",
+  "करंट",
+  // Urdu
+  "دھواں",
+  "جلنے کی بو",
+  "آگ لگ",
+  "چنگاری",
+  "گیس کی بو",
+  "گیس لیک",
+  "کرنٹ",
+];
+
+/**
+ * Water is only a safety risk next to electrics, so these are checked as a
+ * pair. On its own, "water leaking" is an ordinary drain-pan complaint.
+ */
+const WATER_WORDS = ["water", "leaking water", "paani", "ماء", "مياه", "تسرب ماء", "पानी", "پانی"];
+const ELECTRICAL_WORDS = [
+  "electric",
+  "electrical",
+  "wiring",
+  "panel",
+  "socket",
+  "breaker",
+  "bijli",
+  "كهرباء",
+  "كهربائي",
+  "لوحة كهرباء",
+  "बिजली",
+  "बिजली के",
+  "بجلی",
+];
+
+function containsAny(haystack: string, needles: string[]): string | null {
+  for (const needle of needles) {
+    if (haystack.includes(needle.toLowerCase())) return needle;
+  }
+  return null;
+}
+
+/** Returns the phrase that fired, so the dispatcher note can say why. */
+export function detectSafetyKeyword(text: string): string | null {
+  const haystack = text.toLowerCase();
+
+  const direct = containsAny(haystack, DIRECT_RISK);
+  if (direct) return direct;
+
+  const water = containsAny(haystack, WATER_WORDS);
+  const electrical = containsAny(haystack, ELECTRICAL_WORDS);
+  if (water && electrical) return `${water} + ${electrical}`;
+
+  return null;
+}
+
+export function mentionsSafetyRisk(texts: string[]): string | null {
+  for (const text of texts) {
+    const hit = detectSafetyKeyword(text);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/**
+ * Rule 7: either signal is enough. Urgency is forced to P1 even if the model
+ * suggested something milder, and the reason records which signal fired.
+ */
+export function applySafetyRules(state: CaseState, texts: string[]): CaseState {
+  const keyword = mentionsSafetyRisk(texts);
+  const flaggedByModel = state.facts.safetyConcern;
+
+  if (!keyword && !flaggedByModel) return state;
+
+  let next = applyFacts(state, {
+    safetyConcern: true,
+    urgencySuggested: "P1",
+    urgencyReason:
+      state.facts.urgencyReason ??
+      (keyword
+        ? `Possible safety risk: customer mentioned "${keyword}".`
+        : "Possible safety risk reported during the conversation."),
+  });
+
+  // The model's own reason can be milder than P1; say plainly why we escalated.
+  next = applyFacts(next, { urgencySuggested: "P1" });
+
+  if (keyword) {
+    next = addNote(next, `Safety keyword check fired on "${keyword}". Forced to P1.`);
+  }
+  return next;
+}
+
+/** Digit-insensitive: the model may write the number in Arabic-Indic digits. */
+export function containsEmergencyLine(text: string, line: string = EMERGENCY_LINE): boolean {
+  return digitsOnly(text).includes(digitsOnly(line));
+}
+
+/**
+ * The policy says a P1 customer must be told what to do and given the
+ * emergency line. If the model's reply left it out, we append our own fixed
+ * text rather than ask the model again: this message is too important to be
+ * generated.
+ */
+export function ensureSafetyMessage(
+  reply: string,
+  language: string,
+  line: string = EMERGENCY_LINE,
+): string {
+  if (containsEmergencyLine(reply, line)) return reply;
+  return `${reply.trim()}\n\n${fallbackMessage("safety_message", language, { line })}`;
+}
+
+export const __testing = { DIRECT_RISK, WATER_WORDS, ELECTRICAL_WORDS, normaliseDigits };

@@ -1,0 +1,263 @@
+import fs from "node:fs";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Config } from "../src/core/shared/config.ts";
+import { createNullLogger } from "../src/core/shared/logger.ts";
+import { applyFacts, createCase, createCaseStore, type CaseStore } from "../src/core/partA/caseState.ts";
+import {
+  approveVisit,
+  confirmationEnglish,
+  DispatcherError,
+  rejectTicket,
+  translationIsFaithful,
+  type DispatcherDeps,
+} from "../src/core/partA/dispatcher.ts";
+import { createOutbox, type Outbox } from "../src/core/partA/outbox.ts";
+import { createQueue, type Queue } from "../src/core/partA/queue.ts";
+import { createRepo, type Repo } from "../src/core/partA/repo.ts";
+import { buildCodeOnlyTicket, type Ticket } from "../src/core/partA/ticket.ts";
+import { fakeLlmClient, makeTmpDir, partAConfig } from "./helpers/partA.ts";
+
+const NOW = new Date("2026-12-07T09:30:00+04:00");
+const SLOT = { date: "2026-12-08", windowFrom: "10:00", windowTo: "12:00" };
+
+let tmp: string;
+let config: Config;
+let repo: Repo;
+let queue: Queue;
+let outbox: Outbox;
+let caseStore: CaseStore;
+
+beforeEach(() => {
+  tmp = makeTmpDir("chs-dispatcher-");
+  config = partAConfig(tmp);
+  repo = createRepo(config);
+  queue = createQueue(config);
+  outbox = createOutbox(config);
+  caseStore = createCaseStore(config);
+});
+
+afterEach(() => {
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+/** Puts a ready-to-approve ticket in the queue and returns its id. */
+function queueTicket(options: { verified: boolean; language: string; caseId: string }): {
+  ticketId: string;
+  ticket: Ticket;
+} {
+  const base = createCase({
+    caseId: options.caseId,
+    senderPhone: options.verified ? "+971500000101" : "+971500009999",
+    verified: options.verified,
+    knownButNotAuthorised: false,
+    customerId: options.verified ? "C-1001" : null,
+    contactNameOnRecord: options.verified ? "Dr. Sara Haddad" : null,
+    recordLanguage: options.language,
+    now: NOW,
+  });
+
+  let state = applyFacts(base, {
+    contactName: "Someone",
+    companyStated: "Some company",
+    siteId: "S-101",
+    siteStated: "JLT",
+    serial: "VRF-HD-4410",
+    machineMatch: "confirmed_by_customer",
+    machineType: "VRF outdoor unit",
+    symptoms: ["not cooling"],
+    businessImpact: "patients waiting",
+    urgencySuggested: "P2",
+    urgencyReason: "Equipment down.",
+  });
+  state = { ...state, replyLanguage: options.language };
+  caseStore.save(state, NOW);
+
+  const ticket = buildCodeOnlyTicket(state, { repo, queue, config, logger: createNullLogger() }, "");
+  // The code-only builder always marks a summary as missing; this ticket is
+  // otherwise complete, so put it in the state a dispatcher may act on.
+  const ready: Ticket = {
+    ...ticket,
+    missing_info: [],
+    status: "pending_dispatcher_review",
+    issue_summary_en: "Reception AC not cooling.",
+  };
+
+  return { ticketId: queue.upsert(options.caseId, ready, NOW).ticket_id, ticket: ready };
+}
+
+function deps(overrides: Partial<DispatcherDeps> = {}): Partial<DispatcherDeps> {
+  return {
+    config,
+    queue,
+    outbox,
+    caseStore,
+    logger: createNullLogger(),
+    now: () => NOW,
+    llm: fakeLlmClient(),
+    ...overrides,
+  };
+}
+
+describe("translationIsFaithful", () => {
+  it("accepts a translation that kept the reference and the digits", () => {
+    const text = "زيارتكم لتذكرة CHS-0001 مؤكدة في 2026-12-08 10:00-12:00.";
+    expect(translationIsFaithful(text, "CHS-0001", "2026-12-08 10:00-12:00")).toBe(true);
+  });
+
+  it("accepts Arabic-Indic digits, because they are the same number", () => {
+    const arabic = "زيارتكم لتذكرة CHS-0001 مؤكدة في ٢٠٢٦-١٢-٠٨ ١٠:٠٠-١٢:٠٠.";
+    expect(translationIsFaithful(arabic, "CHS-0001", "2026-12-08 10:00-12:00")).toBe(true);
+  });
+
+  it("rejects a translation that lost a digit", () => {
+    const wrong = "زيارتكم لتذكرة CHS-0001 مؤكدة في 2026-12-08 1:00-12:00.";
+    expect(translationIsFaithful(wrong, "CHS-0001", "2026-12-08 10:00-12:00")).toBe(false);
+  });
+
+  it("rejects a translation that dropped the ticket reference", () => {
+    expect(translationIsFaithful("مؤكدة في 2026-12-08 10:00-12:00.", "CHS-0001", "2026-12-08 10:00-12:00")).toBe(
+      false,
+    );
+  });
+
+  it("rejects a translation that added a price promise", () => {
+    const text = "Ticket CHS-0001 confirmed for 2026-12-08 10:00-12:00. This visit is free of charge.";
+    expect(translationIsFaithful(text, "CHS-0001", "2026-12-08 10:00-12:00")).toBe(false);
+  });
+});
+
+describe("approveVisit", () => {
+  it("sends the confirmation and records who approved it", async () => {
+    const { ticketId } = queueTicket({ verified: true, language: "en", caseId: "case-en" });
+
+    const result = await approveVisit(
+      ticketId,
+      { ...SLOT, dispatcherName: "Dispatcher One" },
+      deps(),
+    );
+
+    expect(result.envelope.dispatcher_state).toBe("approved");
+    expect(result.envelope.confirmed_visit).toBe("2026-12-08 10:00-12:00");
+    expect(result.envelope.dispatcher_name).toBe("Dispatcher One");
+    expect(result.message).toBe(confirmationEnglish(ticketId, "2026-12-08 10:00-12:00"));
+
+    const sent = outbox.read();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.source).toBe("dispatcher");
+    expect(sent[0]?.ticket_id).toBe(ticketId);
+  });
+
+  it("uses the translation when it survives the check", async () => {
+    const { ticketId } = queueTicket({ verified: true, language: "ar", caseId: "case-ar" });
+    const llm = fakeLlmClient({
+      structured: () => ({
+        message: "زيارتكم لتذكرة CHS-0001 مؤكدة في 2026-12-08 10:00-12:00. سنخبركم بأي تغيير.",
+      }),
+    });
+
+    const result = await approveVisit(
+      ticketId,
+      { ...SLOT, dispatcherName: "Dispatcher One" },
+      deps({ llm }),
+    );
+
+    expect(result.usedEnglishFallback).toBe(false);
+    expect(result.language).toBe("ar");
+  });
+
+  it("falls back to English when a digit is lost in translation", async () => {
+    const { ticketId } = queueTicket({ verified: true, language: "ar", caseId: "case-ar-bad" });
+    const llm = fakeLlmClient({
+      structured: () => ({ message: "زيارتكم مؤكدة في 2026-12-08 1:00-12:00." }),
+    });
+
+    const result = await approveVisit(
+      ticketId,
+      { ...SLOT, dispatcherName: "Dispatcher One" },
+      deps({ llm }),
+    );
+
+    expect(result.usedEnglishFallback).toBe(true);
+    expect(result.language).toBe("en");
+    expect(result.message).toContain("2026-12-08 10:00-12:00");
+  });
+
+  it("falls back to English when the model is unavailable", async () => {
+    const { ticketId } = queueTicket({ verified: true, language: "hi", caseId: "case-hi" });
+    const llm = fakeLlmClient({
+      structured: () => {
+        throw new Error("model down");
+      },
+    });
+
+    const result = await approveVisit(
+      ticketId,
+      { ...SLOT, dispatcherName: "Dispatcher One" },
+      deps({ llm }),
+    );
+
+    expect(result.usedEnglishFallback).toBe(true);
+    expect(result.message).toContain(ticketId);
+  });
+
+  it("refuses an unverified customer until someone has called them back", async () => {
+    const { ticketId } = queueTicket({ verified: false, language: "en", caseId: "case-unver" });
+
+    await expect(
+      approveVisit(ticketId, { ...SLOT, dispatcherName: "Dispatcher One" }, deps()),
+    ).rejects.toBeInstanceOf(DispatcherError);
+
+    const result = await approveVisit(
+      ticketId,
+      { ...SLOT, dispatcherName: "Dispatcher One", calledBackToVerify: true },
+      deps(),
+    );
+    expect(result.envelope.dispatcher_state).toBe("approved");
+    expect(result.envelope.ticket.notes_for_dispatcher).toContain("call-back");
+  });
+
+  it("refuses a ticket that is still missing information", async () => {
+    const base = queueTicket({ verified: true, language: "en", caseId: "case-incomplete" });
+    const envelope = queue.findByTicketId(base.ticketId);
+    queue.replace({
+      ...envelope!,
+      ticket: { ...envelope!.ticket, status: "needs_info", missing_info: ["machine not identified"] },
+    });
+
+    await expect(
+      approveVisit(base.ticketId, { ...SLOT, dispatcherName: "Dispatcher One" }, deps()),
+    ).rejects.toThrow(/missing information/);
+  });
+
+  it("refuses to approve the same ticket twice", async () => {
+    const { ticketId } = queueTicket({ verified: true, language: "en", caseId: "case-twice" });
+    await approveVisit(ticketId, { ...SLOT, dispatcherName: "Dispatcher One" }, deps());
+
+    await expect(
+      approveVisit(ticketId, { ...SLOT, dispatcherName: "Dispatcher Two" }, deps()),
+    ).rejects.toThrow(/already been approved/);
+  });
+
+  it("requires a dispatcher name, so a confirmation always has an owner", async () => {
+    const { ticketId } = queueTicket({ verified: true, language: "en", caseId: "case-noname" });
+    await expect(
+      approveVisit(ticketId, { ...SLOT, dispatcherName: "  " }, deps()),
+    ).rejects.toThrow(/dispatcher name/);
+  });
+});
+
+describe("rejectTicket", () => {
+  it("records the reason and sends the customer nothing", () => {
+    const { ticketId } = queueTicket({ verified: true, language: "en", caseId: "case-reject" });
+    const rejected = rejectTicket(ticketId, "Duplicate of an existing visit", deps());
+
+    expect(rejected.dispatcher_state).toBe("rejected");
+    expect(rejected.rejected_reason).toBe("Duplicate of an existing visit");
+    expect(outbox.read()).toHaveLength(0);
+  });
+
+  it("needs a reason", () => {
+    const { ticketId } = queueTicket({ verified: true, language: "en", caseId: "case-noreason" });
+    expect(() => rejectTicket(ticketId, "   ", deps())).toThrow(/reason/);
+  });
+});

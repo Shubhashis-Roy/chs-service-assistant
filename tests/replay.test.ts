@@ -53,6 +53,12 @@ describe("recording key", () => {
     );
   });
 
+  it("changes when the prompt version changes, so an edited prompt cannot replay an old answer", () => {
+    expect(recordingKey({ ...request, promptVersion: "aaaaaaaaaaaa" })).not.toBe(
+      recordingKey({ ...request, promptVersion: "bbbbbbbbbbbb" }),
+    );
+  });
+
   it("changes when the attached file changes, without storing the bytes", () => {
     const withFile = (byte: number): ProviderRequest => ({
       ...request,

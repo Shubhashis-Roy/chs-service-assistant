@@ -12,6 +12,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "triage": "node scripts/triage.ts",
+    "scenarios": "node scripts/scenarios.ts",
     "check:llm": "node scripts/check-llm.ts",
     "llm:smoke": "node scripts/llm-smoke.ts"
   },

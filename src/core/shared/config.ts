@@ -19,6 +19,13 @@ export interface Config {
   maxRetries: number;
   /** Client-side cap, kept under the provider's requests-per-minute limit. */
   maxRequestsPerMinute: number;
+  /**
+   * ISO 8601 instant that replaces "now" everywhere (desk hours, timestamps).
+   * The current Dubai time is inside the conversation system prompt, so it is
+   * part of the recording key: without a frozen clock no recording would ever
+   * replay. "" means use the real clock.
+   */
+  nowOverride: string;
   paths: {
     sampleData: string;
     data: string;
@@ -42,6 +49,14 @@ const STEP_ENV_VARS: Record<LlmStep, string> = {
   ticket: "MODEL_TICKET",
   triage: "MODEL_TRIAGE",
 };
+
+/**
+ * From sample_data/partA/service_policy.md. Fictitious: the policy file states
+ * this number is invented for the test. Only ever given out on a P1/safety
+ * case, and passed into the prompt as a placeholder rather than written into
+ * the prompt text.
+ */
+export const EMERGENCY_LINE = "+971 4 000 0000";
 
 export class ConfigError extends Error {
   constructor(problems: string[]) {
@@ -95,6 +110,11 @@ function buildConfig(env: Env, rootDir: string): Config {
   const maxRetries = readPositiveInt(env, "LLM_MAX_RETRIES", DEFAULT_MAX_RETRIES, problems);
   const maxRequestsPerMinute = readPositiveInt(env, "LLM_MAX_RPM", DEFAULT_RPM, problems);
 
+  const nowOverride = env.CHS_NOW?.trim() ?? "";
+  if (nowOverride && Number.isNaN(Date.parse(nowOverride))) {
+    problems.push(`CHS_NOW must be an ISO 8601 date-time, got "${nowOverride}"`);
+  }
+
   if (problems.length > 0) throw new ConfigError(problems);
 
   return {
@@ -106,6 +126,7 @@ function buildConfig(env: Env, rootDir: string): Config {
     timeoutMs,
     maxRetries,
     maxRequestsPerMinute,
+    nowOverride,
     paths: {
       sampleData: path.join(rootDir, "sample_data"),
       data: path.join(rootDir, "data"),

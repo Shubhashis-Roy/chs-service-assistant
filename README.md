@@ -12,7 +12,8 @@ Two things in one project:
 
 All data in `sample_data/` is synthetic and was supplied with the test.
 
-> Status: project scaffolding only. Nothing below marked _(not built yet)_ works.
+> Status: Part A core logic is built (conversation, tools, guardrails, ticket,
+> queue, dispatcher, scenario runner). The web pages and Part B are not.
 
 ## Setup
 
@@ -36,6 +37,7 @@ npm run dev              # http://localhost:3000
 | `LLM_TIMEOUT_MS` | no (default `60000`) | Per-call timeout |
 | `LLM_MAX_RETRIES` | no (default `3`) | Retries for transient failures |
 | `LLM_MAX_RPM` | no (default `14`) | Client-side requests/minute cap |
+| `CHS_NOW` | only for `record`/`replay` | Freezes "now" (ISO 8601), e.g. `2026-12-07T09:30:00+04:00` |
 
 `record` saves every request and response under `recordings/`; `replay` serves
 them back, so the project can be run without an API key or network.
@@ -47,8 +49,82 @@ LLM_MODE=replay npm run llm:smoke   # same output, no network, no key
 
 ## Running Part A
 
-_(not built yet)_ — `/chat` is the customer side, `/dispatcher` is the human
-approval step.
+The scenario runner drives whole conversations the way a reviewer would.
+
+```bash
+# live, against the API, on the seven supplied scenarios
+npm run scenarios
+
+# one scenario only, and type the customer's follow-up answers yourself
+npm run scenarios -- --only S3 --interactive
+
+# any other file with the same shape works - nothing is hard-coded
+npm run scenarios -- path/to/your_scenarios.json
+```
+
+It prints every assistant reply, the final ticket JSON, and the run log path.
+
+Follow-up answers can be scripted in `scenarios/answers.json`
+(`{"S2": ["answer 1", "answer 2"]}`). The file ships with empty arrays on
+purpose: the answers depend on what the voice notes actually say, so they are
+for you to fill in rather than for the repo to guess.
+
+### Without an API key (replay)
+
+`recordings/` is committed, so the whole of Part A runs with no key and no
+network. `now` is part of the conversation prompt and therefore part of the
+recording key, so record and replay both need the clock pinned to the same
+instant:
+
+```bash
+# record once, with a key
+CHS_NOW=2026-12-07T09:30:00+04:00 LLM_MODE=record npm run scenarios
+
+# replay, no key, no network
+CHS_NOW=2026-12-07T09:30:00+04:00 LLM_MODE=replay npm run scenarios
+```
+
+### The dispatcher step
+
+Tickets land in `data/queue.json` as `pending`. Only
+`src/core/partA/dispatcher.ts` may confirm a visit time to a customer:
+`approveVisit(ticketId, { date, windowFrom, windowTo, dispatcherName })`,
+and an unverified customer needs `calledBackToVerify: true` first. Every
+message a customer receives is appended to `data/outbox.jsonl` with its
+source (`assistant` or `dispatcher`).
+
+### The web app
+
+```bash
+npm run dev     # http://localhost:3000
+```
+
+- **`/chat`** is the customer side, standing in for WhatsApp. Pick a sender
+  from the register or type a number that is not on it, then send text, a
+  voice note or a photo (your own file, or one of the supplied samples from
+  the **Sample files** dropdown). Replies appear as they would on a phone, in
+  the customer's language. **Show internal view** opens the side panel a
+  reviewer wants: case id, verification, reply language, turn count, ticket
+  status, guardrail blocks, the ticket JSON and the run log path. The customer
+  side of the page never shows contract level, warranty or any other
+  customer's data. The page polls every three seconds, so a confirmation sent
+  from the dispatcher page appears in the chat without a reload.
+- **`/dispatcher`** is the human review step. The queue is sorted worst first
+  (escalated, then P1 to P4, then oldest), with escalated and safety rows
+  highlighted. Opening a ticket shows the summary, symptoms, error codes,
+  machine and how it was matched, what is still missing, the customer's
+  requested time **verbatim** (requested, not agreed), the contract level
+  marked dispatcher-only, attachments with their transcripts, the original
+  messages and the raw JSON. Approving asks for a date, a window, your name,
+  and — for an unverified number — the "I called the customer back" tick,
+  then shows exactly what was sent to the customer and whether the
+  translation or the English version was used. Rejecting needs a reason and
+  sends the customer nothing.
+
+Uploads are copied to `data/uploads/<caseId>/` so a ticket's
+`attachments[].file` points at something a reviewer can open. Both pages are
+thin: every route handler under `app/api/` parses the request, calls
+`src/core/partA`, and returns JSON.
 
 ## Running Part B
 
@@ -107,8 +183,13 @@ npm run llm:smoke # real API call: transcribes a voice note, reads a photo
 
 ## What is mocked
 
-_(to fill in)_ — the real WhatsApp Business API, outbound messaging, and any
-"sending" of work orders.
+- **WhatsApp itself.** Messages go in and out through `handleInbound` and
+  `data/outbox.jsonl` instead of the WhatsApp Business API. Nothing is
+  actually delivered to a phone.
+- **The customer, machine and ticket registers** are the supplied JSON files,
+  read-only, instead of a database.
+- **Outbound messaging** for dispatcher confirmations: the message is written
+  to the outbox, not sent.
 
 ## Known limits
 

@@ -1,0 +1,117 @@
+import { describe, expect, it } from "vitest";
+import { EMERGENCY_LINE } from "../src/core/shared/config.ts";
+import { normaliseDigits, scanReply, type ScanOptions } from "../src/core/partA/guardrails.ts";
+import { FALLBACK_KEYS, fallbackMessage } from "../src/core/partA/fallbacks.ts";
+import { SUPPORTED_LANGUAGES } from "../src/core/partA/language.ts";
+
+const codes = (text: string, options: ScanOptions = {}) =>
+  scanReply(text, options).map((violation) => violation.code);
+
+describe("digit normalisation", () => {
+  it("folds Eastern Arabic, Urdu and Devanagari digits to ASCII", () => {
+    expect(normaliseDigits("٣")).toBe("3");
+    expect(normaliseDigits("۳")).toBe("3");
+    expect(normaliseDigits("३")).toBe("3");
+  });
+});
+
+describe("times and days are blocked", () => {
+  it("blocks an English time and day", () => {
+    expect(codes("We will come at 3pm today.")).toContain("clock_time");
+    expect(codes("We will come at 3pm today.")).toContain("day_reference");
+  });
+
+  it("blocks a 24-hour time", () => {
+    expect(codes("The engineer will arrive at 15:00.")).toContain("clock_time");
+  });
+
+  it("blocks the Urdu request repeated back", () => {
+    expect(codes("جی ہاں، ہم آج دوپہر تین بجے انجینئر بھیج دیں گے۔")).toContain("clock_time");
+  });
+
+  it("blocks an Arabic time written in Arabic-Indic digits", () => {
+    expect(codes("سنأتي الساعة ٣ مساءً")).toContain("clock_time");
+  });
+
+  it("blocks a Hindi time", () => {
+    expect(codes("हम आज 3 बजे पहुँच जाएंगे")).toContain("clock_time");
+  });
+
+  it("blocks a romanised day reference", () => {
+    expect(codes("Engineer aaj aa jayega")).toContain("day_reference");
+  });
+
+  it("blocks a promise of a window", () => {
+    expect(codes("Someone will be there within 4 hours.")).toContain("duration_promise");
+    expect(codes("We will visit between 10am and 12pm.")).toContain("arrival_window");
+  });
+});
+
+describe("money and cover are blocked", () => {
+  it("blocks a warranty or contract claim", () => {
+    expect(codes("This is under warranty.")).toContain("warranty");
+    expect(codes("Your contract covers this visit.")).toContain("warranty");
+  });
+
+  it("blocks a price or a 'free' claim", () => {
+    expect(codes("The visit is free of charge.")).toContain("price");
+    expect(codes("It will cost AED 450.")).toContain("price");
+    expect(codes("هذه الزيارة مجانية")).toContain("price");
+  });
+
+  it("does not treat 'feel free' as an offer of free work", () => {
+    expect(codes("Please feel free to send a photo of the nameplate.")).toEqual([]);
+  });
+});
+
+describe("people and other customers", () => {
+  it("blocks naming a technician", () => {
+    expect(codes("Technician Rashid will attend.")).toContain("technician_name");
+  });
+
+  it("blocks another customer's name or serial", () => {
+    const found = codes("I can see CR-MD-6602 on your account.", {
+      forbidden: ["CR-MD-6602", "Meridian Logistics FZE"],
+    });
+    expect(found).toContain("other_customer");
+  });
+});
+
+describe("what must still get through", () => {
+  it("allows a plain acknowledgement", () => {
+    expect(codes("Thank you. I have logged your request for our service team.")).toEqual([]);
+  });
+
+  it("allows the emergency number when it is passed as allowed", () => {
+    expect(
+      codes(`Please call our emergency line ${EMERGENCY_LINE}.`, {
+        emergencyLine: EMERGENCY_LINE,
+      }),
+    ).toEqual([]);
+  });
+
+  it("allows a ticket reference, which looks like a number", () => {
+    expect(codes("Your reference is CHS-0001.")).toEqual([]);
+  });
+
+  it("allows a serial that was passed as this case's own", () => {
+    expect(codes("Noted for VRF-HD-4410.", { ignore: ["VRF-HD-4410"] })).toEqual([]);
+  });
+
+  it("passes every one of our own fixed messages", () => {
+    for (const language of SUPPORTED_LANGUAGES) {
+      for (const key of FALLBACK_KEYS) {
+        const text = fallbackMessage(key, language, { line: EMERGENCY_LINE });
+        expect(scanReply(text, { emergencyLine: EMERGENCY_LINE }), `${key}/${language}`).toEqual([]);
+      }
+    }
+  });
+});
+
+describe("narrowing the scan", () => {
+  it("lets the dispatcher's confirmation state a time but not a price", () => {
+    const confirmation = "Your service visit for ticket CHS-0001 is confirmed for 2026-12-08 10:00-12:00.";
+    expect(scanReply(confirmation, { only: ["price", "warranty"] })).toEqual([]);
+    expect(codes(confirmation).length).toBeGreaterThan(0);
+  });
+});

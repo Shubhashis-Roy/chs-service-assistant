@@ -112,6 +112,8 @@ const TRANSCRIBE_INSTRUCTION =
 
 export interface LlmClientOptions {
   config: Config;
+  /** Default prompt version for every call; a call may override it. */
+  promptVersion?: string;
   provider?: LlmProvider;
   logger?: RunLogger;
   rateLimiter?: RateLimiter;
@@ -121,6 +123,7 @@ export interface LlmClientOptions {
 
 export interface CallOptions {
   step: LlmStep;
+  promptVersion?: string;
   prompt?: string;
   system?: string;
   files?: LlmFile[];
@@ -152,6 +155,7 @@ export function createLlmClient(options: LlmClientOptions): LlmClient {
     options.rateLimiter ?? createRateLimiter({ maxPerMinute: config.maxRequestsPerMinute });
   const store = options.store ?? createRecordingStore(config.paths.recordings);
   const sleep = options.sleep ?? defaultSleep;
+  const clientPromptVersion = options.promptVersion;
 
   // Built on first use so that replay mode never needs an API key.
   let provider: LlmProvider | null = options.provider ?? null;
@@ -225,7 +229,12 @@ export function createLlmClient(options: LlmClientOptions): LlmClient {
   /** Record/replay sits outside the retry loop: a recording is already an answer. */
   async function run(request: ProviderRequest): Promise<ProviderResult> {
     const started = Date.now();
-    const base = { step: request.step, model: request.model, mode: config.llmMode };
+    const base = {
+      step: request.step,
+      model: request.model,
+      mode: config.llmMode,
+      promptVersion: request.promptVersion,
+    };
 
     if (config.llmMode === "replay") {
       try {
@@ -297,6 +306,7 @@ export function createLlmClient(options: LlmClientOptions): LlmClient {
   function baseRequest(options: CallOptions): Omit<ProviderRequest, "model"> {
     return {
       step: options.step,
+      promptVersion: options.promptVersion ?? clientPromptVersion,
       system: options.system,
       turns: turnsFor(options),
       timeoutMs: config.timeoutMs,
