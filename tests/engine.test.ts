@@ -2,15 +2,19 @@ import fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Config } from "../src/core/shared/config.ts";
 import { LLMUnavailableError } from "../src/core/shared/errors.ts";
-import { createNullLogger } from "../src/core/shared/logger.ts";
+import { createLlmClient, type LlmClient } from "../src/core/shared/llm.ts";
+import { createNullLogger, createRunLogger } from "../src/core/shared/logger.ts";
+import type { ProviderResult, ToolCall } from "../src/core/shared/provider.ts";
+import { validateTicket } from "../src/core/partA/ticket.ts";
+import { fakeProvider } from "./helpers/fakes.ts";
 import { createCase, createCaseStore, type CaseStore } from "../src/core/partA/caseState.ts";
 import { approveVisit } from "../src/core/partA/dispatcher.ts";
-import { handleInbound, type EngineDeps } from "../src/core/partA/engine.ts";
+import { handleInbound, resetCase, type EngineDeps } from "../src/core/partA/engine.ts";
 import { createClock } from "../src/core/partA/hours.ts";
 import { createOutbox, type Outbox } from "../src/core/partA/outbox.ts";
 import { createQueue, type Queue } from "../src/core/partA/queue.ts";
 import { createRepo, type Repo } from "../src/core/partA/repo.ts";
-import { fakeLlmClient, makeTmpDir, partAConfig, ticketDraft, type FakeLlm } from "./helpers/partA.ts";
+import { fakeLlmClient, makeTmpDir, partAConfig, ticketDraft } from "./helpers/partA.ts";
 
 /** Monday 09:30 Dubai: the desk is open, so no closed-desk note gets added. */
 const OPEN_HOURS = "2026-12-07T09:30:00+04:00";
@@ -35,7 +39,7 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-function deps(llm: FakeLlm, now = OPEN_HOURS): Partial<EngineDeps> {
+function deps(llm: LlmClient, now = OPEN_HOURS): Partial<EngineDeps> {
   return {
     config,
     repo,
@@ -56,6 +60,66 @@ function scriptedChat(reply: string, update: Record<string, unknown>) {
     return { text: reply, toolCalls: [] };
   };
 }
+
+describe("starting a new conversation", () => {
+  it("hides the earlier replies from the chat but keeps them in the record", async () => {
+    const llm = fakeLlmClient({
+      chat: scriptedChat("Thank you, I have logged it.", {
+        symptoms: ["AC not cooling"],
+        customer_language: "en",
+      }),
+      structured: () => ticketDraft(),
+    });
+
+    await handleInbound(
+      "case-reset",
+      "+971500000101",
+      { type: "text", text: "The AC is not cooling" },
+      deps(llm),
+    );
+
+    const before = outbox.forCase("case-reset");
+    expect(before.length).toBeGreaterThan(0);
+
+    resetCase("case-reset", { config, caseStore, outbox });
+
+    // The chat page reads forCase, so this is what the customer now sees.
+    expect(outbox.forCase("case-reset")).toEqual([]);
+    expect(caseStore.load("case-reset")).toBeNull();
+    // The outbox is append-only: what we told this customer is still on file.
+    expect(outbox.read().length).toBe(before.length);
+
+    const second = await handleInbound(
+      "case-reset",
+      "+971500000101",
+      { type: "text", text: "Actually it is the other unit" },
+      deps(llm),
+    );
+
+    const after = outbox.forCase("case-reset");
+    expect(after.length).toBe(second.replies.length);
+    expect(after.map((message) => message.text)).toEqual(
+      second.replies.map((reply) => reply.text),
+    );
+  });
+
+  it("only hides the case it was asked about", async () => {
+    outbox.append({
+      ts: OPEN_HOURS,
+      case_id: "case-other",
+      ticket_id: null,
+      to_phone: "+971500000102",
+      language: "en",
+      source: "assistant",
+      text: "Someone else's conversation.",
+      fallback: null,
+    });
+
+    resetCase("case-reset", { config, caseStore, outbox });
+
+    expect(outbox.forCase("case-other")).toHaveLength(1);
+  });
+});
 
 describe("an unknown number", () => {
   it("gets a ticket that says it is unverified, and is told nothing from the records", async () => {
@@ -548,5 +612,150 @@ describe("the chat page cannot send a dispatcher message", () => {
     const afterApproval = sent.slice(sent.indexOf(dispatcherLines[0] as (typeof sent)[number]) + 1);
     expect(afterApproval.length).toBeGreaterThan(0);
     expect(afterApproval.every((message) => message.source === "assistant")).toBe(true);
+  });
+});
+
+describe("thought signatures", () => {
+  /**
+   * Gemini rejects the whole conversation with "Function call is missing a
+   * thought_signature" if the token that came back on a functionCall part is
+   * not sent again. These assertions are on the provider request itself,
+   * because that is the thing the API complained about.
+   */
+  const SIG_ONE = "sig-123";
+  const SIG_TWO = "sig-456";
+
+  function toolResult(call: ToolCall): ProviderResult {
+    return { text: null, toolCalls: [call] };
+  }
+
+  function clientWith(outcomes: (ProviderResult | Error)[]) {
+    const provider = fakeProvider(outcomes);
+    return {
+      provider,
+      llm: createLlmClient({ config, provider, logger: createNullLogger() }),
+    };
+  }
+
+  const FACTS = {
+    symptoms: ["not cooling"],
+    customer_language: "en",
+    stated_site: "JLT",
+    business_impact: "patients waiting",
+  };
+
+  it("sends every signature back, on the next round and after a reload", async () => {
+    const first = clientWith([
+      toolResult({ name: "get_sender_profile", args: {}, thoughtSignature: SIG_ONE }),
+      toolResult({ name: "update_case", args: FACTS, thoughtSignature: SIG_TWO }),
+      { text: "Thank you, this has been logged.", toolCalls: [] },
+      { text: JSON.stringify(ticketDraft()), toolCalls: [] },
+    ]);
+
+    await handleInbound(
+      "case-sig",
+      "+971500000101",
+      { type: "text", text: "The unit is not cooling." },
+      deps(first.llm),
+    );
+
+    // Round two must repeat round one's signature.
+    const second = first.provider.calls[1];
+    const firstModelTurn = second?.turns.find((turn) => turn.role === "model");
+    expect(firstModelTurn?.role).toBe("model");
+    if (firstModelTurn?.role !== "model") throw new Error("no model turn was sent back");
+    expect(firstModelTurn.toolCalls?.[0]?.thoughtSignature).toBe(SIG_ONE);
+
+    // Round three must repeat both.
+    const third = JSON.stringify(first.provider.calls[2]);
+    expect(third).toContain(SIG_ONE);
+    expect(third).toContain(SIG_TWO);
+
+    // And they must survive the round trip through data/cases/<id>.json.
+    const onDisk = fs.readFileSync(caseStore.fileFor("case-sig"), "utf8");
+    expect(onDisk).toContain(SIG_ONE);
+    expect(onDisk).toContain(SIG_TWO);
+
+    const reloaded = clientWith([
+      { text: "Noted, thank you.", toolCalls: [] },
+      { text: JSON.stringify(ticketDraft()), toolCalls: [] },
+    ]);
+    await handleInbound(
+      "case-sig",
+      "+971500000101",
+      { type: "text", text: "It is the one in the treatment room." },
+      // A fresh store, so the history can only have come from the file.
+      { ...deps(reloaded.llm), caseStore: createCaseStore(config) },
+    );
+
+    const resumed = JSON.stringify(reloaded.provider.calls[0]);
+    expect(resumed).toContain(SIG_ONE);
+    expect(resumed).toContain(SIG_TWO);
+  });
+
+  it("does not invent a signature for a reply the guardrail rewrote", async () => {
+    const blocked = clientWith([
+      toolResult({ name: "update_case", args: FACTS, thoughtSignature: SIG_ONE }),
+      { text: "We will be there at 3pm.", toolCalls: [], textThoughtSignature: SIG_TWO },
+      { text: "Our team will be in touch to arrange it.", toolCalls: [] },
+      { text: JSON.stringify(ticketDraft()), toolCalls: [] },
+    ]);
+
+    const result = await handleInbound(
+      "case-sig-blocked",
+      "+971500000101",
+      { type: "text", text: "The unit is not cooling." },
+      deps(blocked.llm),
+    );
+
+    expect(result.replies[0]?.text).not.toContain("3pm");
+    const saved = JSON.parse(
+      fs.readFileSync(caseStore.fileFor("case-sig-blocked"), "utf8"),
+    ) as { history: { role: string; text?: string; textThoughtSignature?: string }[] };
+    const lastTurn = saved.history.at(-1);
+    expect(lastTurn?.role).toBe("model");
+    // The signature belonged to the blocked wording, so it is not kept.
+    expect(lastTurn?.textThoughtSignature).toBeUndefined();
+    // The tool call's own signature is untouched.
+    expect(JSON.stringify(saved.history)).toContain(SIG_ONE);
+  });
+});
+
+describe("a provider error that is not one of our typed failures", () => {
+  it("still gives the customer the fixed message and the dispatcher a ticket", async () => {
+    const logger = createRunLogger(tmp, "case-400");
+    const llm = fakeLlmClient({
+      chat: () => {
+        throw new Error(
+          "ApiError 400 INVALID_ARGUMENT: Function call is missing a thought_signature in " +
+            "functionCall parts, default_api:get_sender_profile, position 2",
+        );
+      },
+    });
+
+    const result = await handleInbound(
+      "case-400",
+      "+971500000101",
+      { type: "text", text: "The chiller is not cooling and the shop is hot." },
+      { ...deps(llm), logger },
+    );
+
+    // The customer sees words written for them, never the provider's.
+    expect(result.replies[0]?.fallback).toBe("ai_unavailable");
+    expect(result.replies[0]?.text).not.toContain("400");
+    expect(result.replies[0]?.text).not.toContain("INVALID_ARGUMENT");
+
+    // The request still reaches a human, on a ticket that passes the schema.
+    const ticket = result.envelope?.ticket;
+    expect(ticket).toBeTruthy();
+    if (!ticket) throw new Error("no ticket was queued");
+    expect(ticket.status).toBe("needs_info");
+    expect(ticket.notes_for_dispatcher).toContain("AI unavailable");
+    expect(validateTicket(ticket, config).valid).toBe(true);
+
+    // And the real error is in the run log, where it can be acted on.
+    const logged = logger.read().find((entry) => entry.event === "ai_unavailable");
+    expect(logged).toBeTruthy();
+    expect(String(logged?.error)).toContain("INVALID_ARGUMENT");
   });
 });

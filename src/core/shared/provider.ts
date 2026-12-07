@@ -28,6 +28,13 @@ export interface ToolDeclaration {
 export interface ToolCall {
   name: string;
   args: Record<string, unknown>;
+  /**
+   * Opaque base64 token Gemini attaches to a function call while thinking.
+   * It must be handed back unchanged on the next request or the API rejects
+   * the whole conversation with "missing a thought_signature". We only ever
+   * carry it; we never read, build or alter one.
+   */
+  thoughtSignature?: string;
 }
 
 export interface ToolResult {
@@ -37,7 +44,7 @@ export interface ToolResult {
 
 export type ChatTurn =
   | { role: "user"; text?: string; files?: LlmFile[] }
-  | { role: "model"; text?: string; toolCalls?: ToolCall[] }
+  | { role: "model"; text?: string; textThoughtSignature?: string; toolCalls?: ToolCall[] }
   | { role: "tool"; results: ToolResult[] };
 
 export interface ProviderRequest {
@@ -62,6 +69,8 @@ export interface TokenUsage {
 export interface ProviderResult {
   text: string | null;
   toolCalls: ToolCall[];
+  /** Signature that came back on the text part, if there was one. */
+  textThoughtSignature?: string;
   usage?: TokenUsage;
 }
 

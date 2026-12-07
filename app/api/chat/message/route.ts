@@ -1,10 +1,13 @@
-import { caseIdFromPhone } from "@/src/core/partA/caseState.ts";
+import { getConfig } from "@/src/core/shared/config.ts";
+import { caseIdFromPhone, createCaseStore } from "@/src/core/partA/caseState.ts";
 import { withCaseLock } from "@/src/core/partA/caseLock.ts";
 import { handleInbound } from "@/src/core/partA/engine.ts";
+import { fallbackMessage } from "@/src/core/partA/fallbacks.ts";
 import type { InboundMessage } from "@/src/core/partA/intake.ts";
+import { DEFAULT_LANGUAGE } from "@/src/core/partA/language.ts";
 import { normalisePhone } from "@/src/core/partA/repo.ts";
 import { readSampleFile, saveUpload } from "@/src/core/partA/uploads.ts";
-import { badRequest, failed, ok } from "../../_lib/http.ts";
+import { badRequest, failedPrivately, ok } from "../../_lib/http.ts";
 
 /**
  * One customer message. The route only turns a multipart form into the
@@ -46,7 +49,19 @@ export async function POST(request: Request): Promise<Response> {
       guardrailBlocks: result.guardrailBlocks,
     });
   } catch (error) {
-    return failed(error, "The assistant could not handle that message");
+    // The engine already answers an LLM failure with a fixed message, so
+    // reaching here means something lower down broke (the disk, usually).
+    // The customer still gets words written for them, never the error.
+    return failedPrivately(error, fallbackMessage("ai_unavailable", replyLanguageFor(caseId)));
+  }
+}
+
+/** So the apology is in the language we have been using with this customer. */
+function replyLanguageFor(caseId: string): string {
+  try {
+    return createCaseStore(getConfig()).load(caseId)?.replyLanguage ?? DEFAULT_LANGUAGE;
+  } catch {
+    return DEFAULT_LANGUAGE;
   }
 }
 
@@ -62,13 +77,17 @@ async function buildMessage(
     return { type: "text", text: typeof text === "string" ? text : "" };
   }
 
+  // The words typed next to the attachment. One WhatsApp message, not two.
+  const captionRaw = form.get("text");
+  const caption = typeof captionRaw === "string" && captionRaw.trim() ? captionRaw : undefined;
+
   const sample = form.get("sample");
   if (typeof sample === "string" && sample.trim()) {
     const found = readSampleFile(sample.trim());
     if (!found) throw new Error(`No sample file called "${sample}"`);
     // Copied into the case's own folder, so every attachment has one home.
     const stored = saveUpload(caseId, found.name, found.bytes);
-    return { type: kind, fileName: stored, bytes: found.bytes };
+    return { type: kind, fileName: stored, bytes: found.bytes, ...(caption ? { caption } : {}) };
   }
 
   const upload = form.get("file");
@@ -76,5 +95,5 @@ async function buildMessage(
 
   const bytes = new Uint8Array(await upload.arrayBuffer());
   const stored = saveUpload(caseId, upload.name || `attachment-${kind}`, bytes);
-  return { type: kind, fileName: stored, bytes };
+  return { type: kind, fileName: stored, bytes, ...(caption ? { caption } : {}) };
 }

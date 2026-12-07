@@ -38,7 +38,7 @@ export default function Home() {
             </Link>
           </li>
         ))}
-        <li>
+        {/* <li>
           <span
             aria-disabled="true"
             className="block cursor-not-allowed rounded-lg border border-dashed border-neutral-300 bg-neutral-50 p-4 text-neutral-400"
@@ -46,7 +46,7 @@ export default function Home() {
             <span className="font-medium">Morning triage (Part B)</span>
             <span className="block text-sm">Coming next.</span>
           </span>
-        </li>
+        </li> */}
       </ul>
     </main>
   );

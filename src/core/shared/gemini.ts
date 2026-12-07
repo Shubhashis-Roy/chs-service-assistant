@@ -1,12 +1,25 @@
 import { GoogleGenAI } from "@google/genai";
 import type { Content, FunctionDeclaration, Part } from "@google/genai";
-import type { ChatTurn, LlmProvider, ProviderRequest, ProviderResult } from "./provider.ts";
+import type {
+  ChatTurn,
+  LlmProvider,
+  ProviderRequest,
+  ProviderResult,
+  ToolCall,
+} from "./provider.ts";
 
 /**
  * The only file that imports the Gemini SDK. It uses ai.models.generateContent
  * (the stateless Contents API) rather than ai.interactions, because we keep the
  * conversation ourselves: a request that fully describes itself is what makes
  * record/replay and the run log possible.
+ *
+ * Parts are read and written by hand rather than through response.text and
+ * response.functionCalls. Those helpers drop the thoughtSignature that a
+ * thinking model attaches to each functionCall part, and without it the next
+ * request is rejected with "Function call is missing a thought_signature".
+ * response.text also warns and returns only the text when the answer contains
+ * function calls.
  */
 
 function toParts(turn: Extract<ChatTurn, { role: "user" }>): Part[] {
@@ -29,10 +42,21 @@ function toContents(turns: ChatTurn[]): Content[] {
       case "user":
         return { role: "user", parts: toParts(turn) };
       case "model": {
+        // Same order and the same signatures we were given. A signature is
+        // tied to the exact part it came back on, so it is copied, never
+        // moved, edited or invented.
         const parts: Part[] = [];
-        if (turn.text) parts.push({ text: turn.text });
+        if (turn.text) {
+          parts.push(
+            turn.textThoughtSignature
+              ? { text: turn.text, thoughtSignature: turn.textThoughtSignature }
+              : { text: turn.text },
+          );
+        }
         for (const call of turn.toolCalls ?? []) {
-          parts.push({ functionCall: { name: call.name, args: call.args } });
+          const part: Part = { functionCall: { name: call.name, args: call.args } };
+          if (call.thoughtSignature) part.thoughtSignature = call.thoughtSignature;
+          parts.push(part);
         }
         return { role: "model", parts };
       }
@@ -49,6 +73,44 @@ function toContents(turns: ChatTurn[]): Content[] {
         };
     }
   });
+}
+
+interface ReadParts {
+  text: string | null;
+  toolCalls: ToolCall[];
+  textThoughtSignature?: string;
+}
+
+/**
+ * Turns one candidate's parts into our shape. Thought parts are the model's
+ * private reasoning: we do not show them to anyone and never send them back,
+ * so their text is skipped.
+ */
+function readParts(parts: Part[] | undefined): ReadParts {
+  const texts: string[] = [];
+  const toolCalls: ToolCall[] = [];
+  let textThoughtSignature: string | undefined;
+
+  for (const part of parts ?? []) {
+    if (part.functionCall?.name) {
+      const call: ToolCall = {
+        name: part.functionCall.name,
+        args: part.functionCall.args ?? {},
+      };
+      if (part.thoughtSignature) call.thoughtSignature = part.thoughtSignature;
+      toolCalls.push(call);
+      continue;
+    }
+
+    if (typeof part.text === "string" && part.thought !== true) {
+      texts.push(part.text);
+      // Keep the first one: it belongs to the text we are keeping.
+      textThoughtSignature ??= part.thoughtSignature;
+    }
+  }
+
+  const text = texts.length > 0 ? texts.join("") : null;
+  return textThoughtSignature ? { text, toolCalls, textThoughtSignature } : { text, toolCalls };
 }
 
 function toFunctionDeclarations(request: ProviderRequest): FunctionDeclaration[] | undefined {
@@ -97,11 +159,10 @@ export function createGeminiProvider(apiKey: string): LlmProvider {
           },
         });
 
+        const read = readParts(response.candidates?.[0]?.content?.parts);
+
         return {
-          text: response.text ?? null,
-          toolCalls: (response.functionCalls ?? [])
-            .filter((call) => Boolean(call.name))
-            .map((call) => ({ name: call.name!, args: call.args ?? {} })),
+          ...read,
           usage: response.usageMetadata
             ? {
                 prompt: response.usageMetadata.promptTokenCount,
@@ -116,3 +177,5 @@ export function createGeminiProvider(apiKey: string): LlmProvider {
     },
   };
 }
+
+export const __testing = { readParts, toContents };

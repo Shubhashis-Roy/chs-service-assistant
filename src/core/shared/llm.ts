@@ -133,6 +133,8 @@ export interface CallOptions {
 export interface ChatResult {
   text: string | null;
   toolCalls: ToolCall[];
+  /** Carried back into the conversation history; see ToolCall.thoughtSignature. */
+  textThoughtSignature?: string;
 }
 
 export interface LlmClient {
@@ -387,7 +389,13 @@ export function createLlmClient(options: LlmClientOptions): LlmClient {
         ...baseRequest(options),
         tools: options.tools,
       });
-      return { text: result.text, toolCalls: result.toolCalls };
+      return {
+        text: result.text,
+        toolCalls: result.toolCalls,
+        ...(result.textThoughtSignature
+          ? { textThoughtSignature: result.textThoughtSignature }
+          : {}),
+      };
     },
   };
 }

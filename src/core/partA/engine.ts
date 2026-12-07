@@ -1,10 +1,4 @@
 import { EMERGENCY_LINE, getConfig, type Config } from "../shared/config.ts";
-import {
-  LLMInvalidOutputError,
-  LLMQuotaError,
-  LLMUnavailableError,
-  RecordingMissingError,
-} from "../shared/errors.ts";
 import type { LlmClient } from "../shared/llm.ts";
 import type { RunLogger } from "../shared/logger.ts";
 import type { ToolCall } from "../shared/provider.ts";
@@ -107,13 +101,23 @@ export function createEngineDeps(caseId: string, overrides: Partial<EngineDeps> 
   };
 }
 
-function isAiFailure(error: unknown): boolean {
-  return (
-    error instanceof LLMUnavailableError ||
-    error instanceof LLMQuotaError ||
-    error instanceof LLMInvalidOutputError ||
-    error instanceof RecordingMissingError
-  );
+/**
+ * Anything that goes wrong while we are talking to the model.
+ *
+ * This is deliberately everything, not just our four typed failures. A 400
+ * from the provider (a malformed request, a missing thought signature, a
+ * model that was renamed) is classified as "other" and used to escape as a
+ * raw error - which meant the customer saw provider JSON and the scenario
+ * runner stopped. No provider problem is worth either of those: the customer
+ * gets the fixed message, the dispatcher gets a ticket, and the detail goes
+ * in the run log where it belongs.
+ *
+ * The cost is that a bug of ours inside the same block is reported as an AI
+ * failure too. The run log records the error name and message, so it is still
+ * identifiable there.
+ */
+function describeError(error: unknown): string {
+  return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 }
 
 /**
@@ -163,6 +167,8 @@ interface ConversationOutcome {
   state: CaseState;
   text: string | null;
   reportedLanguage: string | null;
+  /** Only valid for `text` exactly as the model wrote it. */
+  textThoughtSignature?: string;
 }
 
 /**
@@ -187,7 +193,16 @@ async function runConversation(
     });
 
     if (result.toolCalls.length > 0) {
-      next = addTurn(next, { role: "model", text: result.text ?? undefined, toolCalls: result.toolCalls });
+      // The tool calls go back into history exactly as they arrived, thought
+      // signatures included: Gemini rejects the next request without them.
+      next = addTurn(next, {
+        role: "model",
+        text: result.text ?? undefined,
+        ...(result.textThoughtSignature
+          ? { textThoughtSignature: result.textThoughtSignature }
+          : {}),
+        toolCalls: result.toolCalls,
+      });
       reportedLanguage = languageFromToolCalls(result.toolCalls) ?? reportedLanguage;
 
       const ran = runToolCalls(next, result.toolCalls, deps.repo, deps.logger);
@@ -195,7 +210,14 @@ async function runConversation(
       continue;
     }
 
-    return { state: next, text: result.text, reportedLanguage };
+    return {
+      state: next,
+      text: result.text,
+      reportedLanguage,
+      ...(result.textThoughtSignature
+        ? { textThoughtSignature: result.textThoughtSignature }
+        : {}),
+    };
   }
 
   deps.logger.log("tool_rounds_exhausted", { caseId: next.caseId, rounds: MAX_TOOL_ROUNDS });
@@ -212,6 +234,7 @@ async function enforceGuardrails(
   deps: EngineDeps,
   systemPrompt: string,
   candidate: string,
+  candidateSignature?: string,
 ): Promise<{ text: string; fallback: FallbackKey | null; violations: Violation[] }> {
   const first = checkReply(state, deps.repo, candidate);
   if (first.length === 0) return { text: candidate, fallback: null, violations: [] };
@@ -229,7 +252,11 @@ async function enforceGuardrails(
       system: systemPrompt,
       turns: [
         ...state.history,
-        { role: "model", text: candidate },
+        {
+          role: "model",
+          text: candidate,
+          ...(candidateSignature ? { textThoughtSignature: candidateSignature } : {}),
+        },
         {
           role: "user",
           text:
@@ -367,7 +394,6 @@ export async function handleInbound(
   try {
     heard = await intake(message, deps.llm);
   } catch (error) {
-    if (!isAiFailure(error)) throw error;
     return failGracefully(state, deps, now, error, replies);
   }
 
@@ -425,6 +451,7 @@ export async function handleInbound(
   });
 
   let replyText: string;
+  let replySignature: string | undefined;
   let fallbackUsed: FallbackKey | null = null;
   let guardrailBlocks: Violation[] = [];
 
@@ -451,22 +478,38 @@ export async function handleInbound(
       replyText = fallbackMessage("safe_generic_ack", state.replyLanguage);
       fallbackUsed = "safe_generic_ack";
     } else {
-      const checked = await enforceGuardrails(state, deps, systemPrompt, outcome.text);
+      const checked = await enforceGuardrails(
+        state,
+        deps,
+        systemPrompt,
+        outcome.text,
+        outcome.textThoughtSignature,
+      );
       replyText = checked.text;
       fallbackUsed = checked.fallback;
       guardrailBlocks = checked.violations;
+      // A signature belongs to the exact words it came with. If the guardrail
+      // replaced or rewrote them, we have no signature for the new text.
+      if (replyText === outcome.text) replySignature = outcome.textThoughtSignature;
     }
   } catch (error) {
-    if (!isAiFailure(error)) throw error;
     return failGracefully(state, deps, now, error, replies);
   }
 
   // --- 6. A P1 customer must get the emergency line -----------------------
   if (state.facts.safetyConcern) {
-    replyText = ensureSafetyMessage(replyText, state.replyLanguage, EMERGENCY_LINE);
+    const withSafety = ensureSafetyMessage(replyText, state.replyLanguage, EMERGENCY_LINE);
+    // Appending our own text makes the model's signature no longer describe
+    // this reply, so it is dropped rather than sent back on different words.
+    if (withSafety !== replyText) replySignature = undefined;
+    replyText = withSafety;
   }
 
-  state = addTurn(state, { role: "model", text: replyText });
+  state = addTurn(state, {
+    role: "model",
+    text: replyText,
+    ...(replySignature ? { textThoughtSignature: replySignature } : {}),
+  });
   replies.push({
     text: replyText,
     language: state.replyLanguage,
@@ -517,8 +560,13 @@ function failGracefully(
   error: unknown,
   replies: Outbound[],
 ): HandleResult {
-  const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-  deps.logger.log("ai_unavailable", { caseId: state.caseId, error: message });
+  const message = describeError(error);
+  deps.logger.log("ai_unavailable", {
+    caseId: state.caseId,
+    error: message,
+    // The whole stack, for the one reader who can act on it.
+    stack: error instanceof Error ? error.stack : undefined,
+  });
 
   let next = markAiUnavailable(state);
   next = addNote(next, `AI step failed: ${message}`);
@@ -602,4 +650,8 @@ export function resetCase(caseId: string, overrides: Partial<EngineDeps> = {}): 
   const config = overrides.config ?? getConfig();
   const store = overrides.caseStore ?? createCaseStore(config);
   store.reset(caseId);
+  // The customer's own messages live in the case file and go with it, but our
+  // replies live in the append-only outbox. Without this the old assistant and
+  // dispatcher bubbles stayed on screen after "New conversation".
+  (overrides.outbox ?? createOutbox(config)).startNewConversation(caseId);
 }

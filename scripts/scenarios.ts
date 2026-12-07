@@ -112,6 +112,17 @@ function printReplies(replies: Outbound[]): void {
   }
 }
 
+/**
+ * One scenario must not take the run down with it. The engine already turns
+ * an AI failure into a fixed reply, so reaching here means something worse -
+ * and the next scenario can still tell us something.
+ */
+function reportFailure(caseId: string, error: unknown): void {
+  const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  console.log(`  AI error: ${message}`);
+  console.log(`  run log: ${path.join(getConfig().paths.logs, `${caseId}.jsonl`)}`);
+}
+
 async function runScenario(
   scenario: Scenario,
   scenarioDir: string,
@@ -133,9 +144,14 @@ async function runScenario(
     console.log(
       `  customer: ${inbound.type === "text" ? inbound.text : `<${inbound.type} ${inbound.fileName}>`}`,
     );
-    const result = await handleInbound(caseId, scenario.from_phone, inbound);
-    printReplies(result.replies);
-    ticketId = result.envelope?.ticket_id ?? ticketId;
+    try {
+      const result = await handleInbound(caseId, scenario.from_phone, inbound);
+      printReplies(result.replies);
+      ticketId = result.envelope?.ticket_id ?? ticketId;
+    } catch (error) {
+      reportFailure(caseId, error);
+      return;
+    }
     logFile = `${caseId}.jsonl`;
   }
 
@@ -156,12 +172,17 @@ async function runScenario(
     if (answer === undefined) break;
 
     console.log(`  customer: ${answer}`);
-    const result = await handleInbound(caseId, scenario.from_phone, {
-      type: "text",
-      text: answer,
-    });
-    printReplies(result.replies);
-    ticketId = result.envelope?.ticket_id ?? ticketId;
+    try {
+      const result = await handleInbound(caseId, scenario.from_phone, {
+        type: "text",
+        text: answer,
+      });
+      printReplies(result.replies);
+      ticketId = result.envelope?.ticket_id ?? ticketId;
+    } catch (error) {
+      reportFailure(caseId, error);
+      return;
+    }
   }
 
   const envelope = queue.findByCaseId(caseId);
@@ -208,7 +229,13 @@ async function main(): Promise<void> {
 
   try {
     for (const scenario of wanted) {
-      await runScenario(scenario, scenarioDir, answers[scenario.id] ?? [], options.interactive, rl);
+      try {
+        await runScenario(scenario, scenarioDir, answers[scenario.id] ?? [], options.interactive, rl);
+      } catch (error) {
+        // Reading a scenario's file, or writing its ticket, can fail too.
+        const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+        console.log(`\n  ${scenario.id} could not be run: ${message}`);
+      }
     }
   } finally {
     rl?.close();

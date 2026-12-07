@@ -23,8 +23,14 @@ import {
 
 export type InboundMessage =
   | { type: "text"; text: string }
-  | { type: "voice"; fileName: string; bytes: Uint8Array }
-  | { type: "image"; fileName: string; bytes: Uint8Array };
+  /**
+   * `caption` is the words typed beside the file. WhatsApp sends a photo and
+   * its caption as one message, and the caption is usually where the useful
+   * sentence is ("compressor stopped, alarm on the screen"), so it must not
+   * be dropped just because a file came with it.
+   */
+  | { type: "voice"; fileName: string; bytes: Uint8Array; caption?: string }
+  | { type: "image"; fileName: string; bytes: Uint8Array; caption?: string };
 
 /**
  * A message we will not put in front of the chat model. Each value is also a
@@ -287,13 +293,44 @@ export function intakeText(message: Extract<InboundMessage, { type: "text" }>): 
   };
 }
 
+/**
+ * Folds the customer's own words back into what the file turned into.
+ *
+ * The caption decides two things the file cannot. It carries the language
+ * signal, because a photo has no language. And it means the message is
+ * answerable even when the file was not usable: a customer who writes a
+ * sentence and attaches a blurry photo has still told us something, so they
+ * get a real reply instead of only "I could not read your photo". The
+ * attachment keeps its own `problem` either way, so the ticket stays honest.
+ */
+function withCaption(result: IntakeResult, raw: string | undefined): IntakeResult {
+  const caption = (raw ?? "").trim();
+  if (!caption) return result;
+
+  const tooLong = caption.length > MAX_TEXT_CHARS;
+  const forModel = tooLong ? `${caption.slice(0, MAX_TEXT_CHARS)}\n[message truncated]` : caption;
+
+  const aboutTheFile =
+    result.modelText ??
+    `[the attached file could not be used: ${result.attachment?.problem ?? "unknown"}. ` +
+      `Say so in your reply, then answer the message above.]`;
+
+  return {
+    ...result,
+    modelText: `${forModel}\n${aboutTheFile}`,
+    originalText: result.originalText ? `${caption}\n${result.originalText}` : caption,
+    problem: null,
+    truncatedFrom: tooLong ? caption.length : result.truncatedFrom,
+  };
+}
+
 export async function intake(message: InboundMessage, llm: LlmClient): Promise<IntakeResult> {
   switch (message.type) {
     case "text":
       return intakeText(message);
     case "voice":
-      return readVoice(message, llm);
+      return withCaption(await readVoice(message, llm), message.caption);
     case "image":
-      return readImage(message, llm);
+      return withCaption(await readImage(message, llm), message.caption);
   }
 }

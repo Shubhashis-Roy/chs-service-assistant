@@ -109,6 +109,45 @@ describe("record then replay", () => {
     expect(raw).not.toContain("test-key"); // the API key
   });
 
+  it("replays a tool call with its thought signature, so round two still matches", async () => {
+    const signed = {
+      text: null,
+      toolCalls: [{ name: "get_sender_profile", args: {}, thoughtSignature: "sig-123" }],
+    };
+    const tools = [{ name: "get_sender_profile", description: "x", parameters: {} }];
+
+    const recorder = fakeProvider([signed]);
+    const recorded = await client("record", recorder).chatWithTools({
+      step: "chat",
+      turns: [{ role: "user", text: "hello" }],
+      tools,
+    });
+    expect(recorded.toolCalls[0]?.thoughtSignature).toBe("sig-123");
+
+    // Replay hands back the same signature, so the follow-up request a
+    // replayed run builds is byte-identical to the one that was recorded -
+    // which is what keeps the second round's key stable.
+    const replayer = fakeProvider([textResult("should never be used")]);
+    const again = await client("replay", replayer).chatWithTools({
+      step: "chat",
+      turns: [{ role: "user", text: "hello" }],
+      tools,
+    });
+
+    expect(again.toolCalls[0]?.thoughtSignature).toBe("sig-123");
+    expect(replayer.calls).toHaveLength(0);
+
+    const roundTwo: ProviderRequest = {
+      ...request,
+      turns: [{ role: "user", text: "hello" }, { role: "model", toolCalls: recorded.toolCalls }],
+    };
+    const roundTwoReplayed: ProviderRequest = {
+      ...request,
+      turns: [{ role: "user", text: "hello" }, { role: "model", toolCalls: again.toolCalls }],
+    };
+    expect(recordingKey(roundTwo)).toBe(recordingKey(roundTwoReplayed));
+  });
+
   it("throws a clear error when the recording is missing", async () => {
     const attempt = client("replay").generateText({ step: "chat", prompt: "never recorded" });
 

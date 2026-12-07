@@ -56,6 +56,12 @@ interface Violation {
   detail: string;
 }
 
+/** The customer's own message, on screen before the server has saved it. */
+interface Draft {
+  ts: string;
+  text: string;
+}
+
 interface PendingAttachment {
   kind: "voice" | "image";
   label: string;
@@ -70,6 +76,7 @@ const BAR = "#075E54";
 const CANVAS = "#ECE5DD";
 const OUTGOING = "#DCF8C6";
 const SEND = "#00A884";
+const TICK = "#25D366";
 
 const STATUS_STYLE: Record<string, string> = {
   pending_dispatcher_review: "bg-blue-100 text-blue-900",
@@ -100,14 +107,19 @@ export default function ChatPage() {
   const [text, setText] = useState("");
   const [pending, setPending] = useState<PendingAttachment | null>(null);
   const [sending, setSending] = useState(false);
+  const [draft, setDraft] = useState<Draft | null>(null);
   const [notices, setNotices] = useState<string[]>([]);
   const [blocks, setBlocks] = useState<Violation[]>([]);
+  /** Technical failures. Internal view only - never shown in the conversation. */
+  const [faults, setFaults] = useState<string[]>([]);
   const [panelOpen, setPanelOpen] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
 
   const voiceInput = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const bottom = useRef<HTMLDivElement>(null);
+  const attachMenu = useRef<HTMLDivElement>(null);
+  const attachButton = useRef<HTMLButtonElement>(null);
   // Stops a 3-second poll from landing on top of a send that is still running.
   const busy = useRef(false);
 
@@ -154,6 +166,32 @@ export default function ChatPage() {
     bottom.current?.scrollIntoView({ behavior: "smooth" });
   }, [state?.messages.length, sending]);
 
+  // A menu that stays open after you click away feels broken, so it listens
+  // while it is open and stops listening as soon as it closes.
+  useEffect(() => {
+    if (!attachOpen) return;
+
+    function closeOnOutsideClick(event: MouseEvent): void {
+      const target = event.target as Node | null;
+      if (!target) return;
+      // The button has its own handler; closing here too would reopen it.
+      if (attachButton.current?.contains(target)) return;
+      if (attachMenu.current?.contains(target)) return;
+      setAttachOpen(false);
+    }
+
+    function closeOnEscape(event: KeyboardEvent): void {
+      if (event.key === "Escape") setAttachOpen(false);
+    }
+
+    document.addEventListener("mousedown", closeOnOutsideClick);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("mousedown", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [attachOpen]);
+
   function note(message: string): void {
     setNotices((old) => [...old, message]);
   }
@@ -164,8 +202,10 @@ export default function ChatPage() {
    */
   function clearScreen(): void {
     setState(null);
+    setDraft(null);
     setBlocks([]);
     setNotices([]);
+    setFaults([]);
   }
 
   async function send(): Promise<void> {
@@ -185,29 +225,51 @@ export default function ChatPage() {
       form.set("kind", pending.kind);
       if (pending.sample) form.set("sample", pending.sample);
       else if (pending.file) form.set("file", pending.file);
+      // Typed words travel with the file as its caption, the way one WhatsApp
+      // message carries both. Sending the file alone would silently drop them.
+      if (text.trim()) form.set("text", text);
     } else {
       form.set("kind", "text");
       form.set("text", text);
     }
 
+    // Put the message on screen before the request goes out. A customer who
+    // sees nothing happen for several seconds assumes the send failed.
+    setDraft({
+      ts: new Date().toISOString(),
+      text: [pending ? `${pending.kind === "voice" ? "Voice note" : "Photo"}: ${pending.label}` : "", text]
+        .filter((part) => part.trim())
+        .join("\n"),
+    });
+    // Emptied now, not when the reply lands: the form has its own copy, and a
+    // composer still holding a sent message looks like the send did not take.
+    setText("");
+    setPending(null);
+    if (voiceInput.current) voiceInput.current.value = "";
+    if (imageInput.current) imageInput.current.value = "";
     setSending(true);
     busy.current = true;
     try {
       const response = await fetch("/api/chat/message", { method: "POST", body: form });
-      const data = (await response.json()) as { error?: string; guardrailBlocks?: Violation[] };
+      const data = (await response.json()) as {
+        error?: string;
+        detail?: string;
+        guardrailBlocks?: Violation[];
+      };
+      // data.error is written for a customer; data.detail is for the panel.
+      if (data.detail) setFaults((old) => [...old, data.detail as string]);
       if (data.error) note(data.error);
       else setBlocks(data.guardrailBlocks ?? []);
-
-      setText("");
-      setPending(null);
-      if (voiceInput.current) voiceInput.current.value = "";
-      if (imageInput.current) imageInput.current.value = "";
     } catch {
       note("The message could not be sent. Is the server still running?");
+      setFaults((old) => [...old, "The request to /api/chat/message did not complete."]);
     } finally {
-      setSending(false);
       busy.current = false;
+      // The echo is dropped only once the saved transcript is on screen, so the
+      // bubble never blinks out of existence for a frame in between.
       await refresh();
+      setDraft(null);
+      setSending(false);
     }
   }
 
@@ -222,6 +284,7 @@ export default function ChatPage() {
       });
       setBlocks([]);
       setNotices([]);
+      setDraft(null);
     } catch {
       note("Could not start a new conversation.");
     } finally {
@@ -306,7 +369,7 @@ export default function ChatPage() {
           className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-3 py-3"
           style={{ background: CANVAS }}
         >
-          {state?.messages.length === 0 && (
+          {state?.messages.length === 0 && !draft && (
             <p className="mx-auto w-fit rounded-full bg-white/80 px-3 py-1 text-center text-[11px] text-neutral-600 shadow-sm">
               No messages yet. Say what is wrong with the equipment.
             </p>
@@ -315,6 +378,21 @@ export default function ChatPage() {
           {state?.messages.map((message, index) => (
             <Bubble key={`${message.ts}-${index}`} message={message} />
           ))}
+
+          {draft && (
+            <Bubble
+              message={{
+                ts: draft.ts,
+                role: "customer",
+                text: draft.text,
+                language: null,
+                fallback: null,
+                attachment: null,
+              }}
+            />
+          )}
+
+          {sending && <Typing />}
 
           {notices.map((notice, index) => (
             <p
@@ -341,7 +419,10 @@ export default function ChatPage() {
 
           <div className="relative flex items-end gap-2">
             {attachOpen && (
-              <div className="absolute bottom-12 left-0 z-10 w-56 space-y-1 rounded-lg bg-white p-2 text-sm shadow-lg">
+              <div
+                ref={attachMenu}
+                className="absolute bottom-12 left-0 z-10 w-56 space-y-1 rounded-lg bg-white p-2 text-sm shadow-lg"
+              >
                 <label className="block cursor-pointer rounded px-2 py-1 hover:bg-neutral-100">
                   Voice note
                   <input
@@ -400,6 +481,7 @@ export default function ChatPage() {
 
             <div className="flex flex-1 items-center gap-1 rounded-full bg-white px-2 py-1 shadow-sm">
               <button
+                ref={attachButton}
                 type="button"
                 aria-label="Attach a file"
                 aria-expanded={attachOpen}
@@ -438,7 +520,7 @@ export default function ChatPage() {
         </div>
       </div>
 
-      {panelOpen && <InternalPanel state={state} blocks={blocks} />}
+      {panelOpen && <InternalPanel state={state} blocks={blocks} faults={faults} />}
     </main>
   );
 }
@@ -508,13 +590,42 @@ function Attachment({ attachment }: { attachment: { kind: "voice" | "image"; pat
   );
 }
 
-/** Delivered-to-server ticks. Grey on purpose: nothing here is "read". */
+/**
+ * Both ticks, green, from the moment the message is sent. The only recipient
+ * here is the assistant and it reads every message it is given, so there is no
+ * "delivered but unread" state to show. A send that fails removes the bubble
+ * and says so instead.
+ */
 function DoubleTick() {
   return (
-    <svg viewBox="0 0 18 12" className="h-3 w-4 fill-none stroke-neutral-500" aria-hidden="true">
+    <svg viewBox="0 0 18 12" className="h-3 w-4 fill-none" stroke={TICK} aria-hidden="true">
       <path d="M1 6.5 4.2 10 10.5 2" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M7 6.5 10.2 10 16.5 2" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
+  );
+}
+
+/** An incoming bubble with three dots, shown while the reply is being written. */
+function Typing() {
+  return (
+    <div className="flex justify-start">
+      <div className="relative rounded-lg rounded-tl-none bg-white px-3 py-2.5 shadow-sm">
+        <span
+          aria-hidden="true"
+          className="absolute top-0 -left-[7px] h-0 w-0 border-t-[8px] border-t-white border-l-[8px] border-l-transparent"
+        />
+        <span className="sr-only">The service desk is typing</span>
+        <span aria-hidden="true" className="flex items-center gap-1">
+          {[0, 160, 320].map((delay) => (
+            <span
+              key={delay}
+              className="h-1.5 w-1.5 animate-bounce rounded-full bg-neutral-400"
+              style={{ animationDelay: `${delay}ms` }}
+            />
+          ))}
+        </span>
+      </div>
+    </div>
   );
 }
 
@@ -539,7 +650,15 @@ function SendArrow() {
   );
 }
 
-function InternalPanel({ state, blocks }: { state: ChatState | null; blocks: Violation[] }) {
+function InternalPanel({
+  state,
+  blocks,
+  faults,
+}: {
+  state: ChatState | null;
+  blocks: Violation[];
+  faults: string[];
+}) {
   return (
     <aside className="w-full max-w-[38rem] shrink-0 space-y-3 self-stretch overflow-y-auto rounded-lg border border-neutral-300 bg-neutral-100 p-3 text-sm shadow-sm lg:max-h-[min(82vh,900px)] lg:w-96 lg:max-w-none">
       <h2 className="font-semibold">
@@ -583,6 +702,19 @@ function InternalPanel({ state, blocks }: { state: ChatState | null; blocks: Vio
               <li key={`${block.code}-${index}`}>
                 <strong>{block.code}</strong>: {block.detail}
               </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div>
+        <h3 className="font-medium">Technical failures</h3>
+        {faults.length === 0 ? (
+          <p className="text-neutral-500">None.</p>
+        ) : (
+          <ul className="list-disc space-y-1 pl-5 text-xs break-all text-red-800">
+            {faults.map((fault, index) => (
+              <li key={`${fault}-${index}`}>{fault}</li>
             ))}
           </ul>
         )}

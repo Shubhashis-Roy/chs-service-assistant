@@ -22,6 +22,22 @@ export function failed(error: unknown, fallback: string): Response {
   return Response.json({ error: message || fallback }, { status: 500 });
 }
 
+/**
+ * For the customer-facing routes. `error` is text written for a customer;
+ * the real one goes to the server log and to `detail`, which only the
+ * internal panel reads. A customer must never be shown provider JSON.
+ */
+export function failedPrivately(error: unknown, customerMessage: string): Response {
+  console.error("[api] chat failure:", error);
+  return Response.json(
+    {
+      error: customerMessage,
+      detail: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    },
+    { status: 500 },
+  );
+}
+
 export function requiredString(value: unknown, field: string): string {
   if (typeof value !== "string" || value.trim() === "") {
     throw new Error(`"${field}" is required`);
