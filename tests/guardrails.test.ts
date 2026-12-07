@@ -98,6 +98,28 @@ describe("what must still get through", () => {
     expect(codes("Noted for VRF-HD-4410.", { ignore: ["VRF-HD-4410"] })).toEqual([]);
   });
 
+  it("blocks a timeframe with the number left out", () => {
+    expect(codes("Thank you. Our service team will contact you shortly.")).toContain(
+      "duration_promise",
+    );
+    expect(codes("Someone will call you soon.")).toContain("duration_promise");
+    expect(codes("We will send an engineer immediately.")).toContain("duration_promise");
+    expect(codes("A technician will be assigned ASAP.")).toContain("duration_promise");
+    // \u0633\u0646\u062A\u0648\u0627\u0635\u0644 \u0645\u0639\u0643 \u0642\u0631\u064A\u0628\u064B\u0627 - "we will contact you soon"
+    expect(codes("\u0633\u0646\u062A\u0648\u0627\u0635\u0644 \u0645\u0639\u0643 \u0642\u0631\u064A\u0628\u064B\u0627.")).toContain("duration_promise");
+    // \u091F\u0940\u092E \u091C\u0932\u094D\u0926 \u0938\u0902\u092A\u0930\u094D\u0915 \u0915\u0930\u0947\u0917\u0940 - "the team will contact you soon"
+    expect(codes("\u091F\u0940\u092E \u091C\u0932\u094D\u0926 \u0938\u0902\u092A\u0930\u094D\u0915 \u0915\u0930\u0947\u0917\u0940\u0964")).toContain("duration_promise");
+    // \u0679\u06CC\u0645 \u062C\u0644\u062F \u0631\u0627\u0628\u0637\u06C1 \u06A9\u0631\u06D2 \u06AF\u06CC - the same in Urdu
+    expect(codes("\u0679\u06CC\u0645 \u062C\u0644\u062F \u0631\u0627\u0628\u0637\u06C1 \u06A9\u0631\u06D2 \u06AF\u06CC\u06D4")).toContain("duration_promise");
+  });
+
+  it("still allows the fixed outside-hours note, which promises no timeframe", () => {
+    for (const language of SUPPORTED_LANGUAGES) {
+      const note = fallbackMessage("outside_hours_note", language);
+      expect(scanReply(note, { emergencyLine: EMERGENCY_LINE }), language).toEqual([]);
+    }
+  });
+
   it("passes every one of our own fixed messages", () => {
     for (const language of SUPPORTED_LANGUAGES) {
       for (const key of FALLBACK_KEYS) {

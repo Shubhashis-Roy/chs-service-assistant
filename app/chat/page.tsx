@@ -78,6 +78,12 @@ const OUTGOING = "#DCF8C6";
 const SEND = "#00A884";
 const TICK = "#25D366";
 
+/**
+ * Roughly six lines of the composer. Past that it scrolls instead of growing:
+ * a box that keeps expanding eventually eats the conversation it belongs to.
+ */
+const COMPOSER_MAX_PX = 132;
+
 const STATUS_STYLE: Record<string, string> = {
   pending_dispatcher_review: "bg-blue-100 text-blue-900",
   needs_info: "bg-amber-100 text-amber-900",
@@ -120,6 +126,7 @@ export default function ChatPage() {
   const bottom = useRef<HTMLDivElement>(null);
   const attachMenu = useRef<HTMLDivElement>(null);
   const attachButton = useRef<HTMLButtonElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
   // Stops a 3-second poll from landing on top of a send that is still running.
   const busy = useRef(false);
 
@@ -165,6 +172,16 @@ export default function ChatPage() {
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: "smooth" });
   }, [state?.messages.length, sending]);
+
+  // The composer grows with the message, the way it does on a phone. A
+  // textarea never shrinks on its own, so it is collapsed to nothing first
+  // and then measured - otherwise deleting a line leaves the gap behind.
+  useEffect(() => {
+    const box = composer.current;
+    if (!box) return;
+    box.style.height = "auto";
+    box.style.height = `${Math.min(box.scrollHeight, COMPOSER_MAX_PX)}px`;
+  }, [text]);
 
   // A menu that stays open after you click away feels broken, so it listens
   // while it is open and stops listening as soon as it closes.
@@ -308,7 +325,14 @@ export default function ChatPage() {
               {sending ? "typing…" : "WhatsApp simulator"}
             </p>
           </div>
-          <Link href="/" className="text-xs text-white/80 underline underline-offset-2">
+          {/* A filled button would disappear into the bar, so this is the
+              same translucent white as the avatar: clearly a control, still
+              quieter than the conversation. */}
+          <Link
+            href="/"
+            className="flex shrink-0 items-center gap-1.5 rounded-full bg-white/20 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-white/30"
+          >
+            <HomeIcon />
             Home
           </Link>
         </header>
@@ -479,7 +503,9 @@ export default function ChatPage() {
               </div>
             )}
 
-            <div className="flex flex-1 items-center gap-1 rounded-full bg-white px-2 py-1 shadow-sm">
+            {/* Bottom-aligned: as the message grows upwards the paperclip stays
+                on the line the customer is typing on, not floating mid-box. */}
+            <div className="flex flex-1 items-end gap-1 rounded-3xl bg-white px-2 py-1 shadow-sm">
               <button
                 ref={attachButton}
                 type="button"
@@ -490,14 +516,18 @@ export default function ChatPage() {
               >
                 <Paperclip />
               </button>
-              <input
-                className="min-w-0 flex-1 bg-transparent px-1 py-1 text-sm outline-none"
+              <textarea
+                ref={composer}
+                rows={1}
+                className="min-w-0 flex-1 resize-none bg-transparent px-1 py-1.5 text-sm leading-5 outline-none"
                 dir="auto"
                 placeholder="Type a message…"
                 value={text}
                 disabled={sending}
                 onChange={(event) => setText(event.target.value)}
                 onKeyDown={(event) => {
+                  // Enter sends, Shift+Enter writes a new line: the habit every
+                  // messaging app has taught the customer already.
                   if (event.key === "Enter" && !event.shiftKey) {
                     event.preventDefault();
                     void send();
@@ -626,6 +656,19 @@ function Typing() {
         </span>
       </div>
     </div>
+  );
+}
+
+function HomeIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-4 w-4 fill-none stroke-current" aria-hidden="true">
+      <path
+        d="M3 10.5 12 3l9 7.5M5.5 9.5V20h13V9.5M9.5 20v-5.5h5V20"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
   );
 }
 

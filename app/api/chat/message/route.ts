@@ -1,5 +1,6 @@
 import { getConfig } from "@/src/core/shared/config.ts";
-import { caseIdFromPhone, createCaseStore } from "@/src/core/partA/caseState.ts";
+import { createCaseStore } from "@/src/core/partA/caseState.ts";
+import { createConversations } from "@/src/core/partA/conversations.ts";
 import { withCaseLock } from "@/src/core/partA/caseLock.ts";
 import { handleInbound } from "@/src/core/partA/engine.ts";
 import { fallbackMessage } from "@/src/core/partA/fallbacks.ts";
@@ -27,7 +28,7 @@ export async function POST(request: Request): Promise<Response> {
     return badRequest(`"phone" is required`);
   }
   const phone = normalisePhone(phoneRaw);
-  const caseId = caseIdFromPhone(phone);
+  const caseId = createConversations(getConfig()).current(phone);
 
   const kindRaw = form.get("kind");
   const kind = kindRaw === "voice" || kindRaw === "image" ? kindRaw : "text";

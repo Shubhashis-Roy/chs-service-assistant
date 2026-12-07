@@ -55,6 +55,35 @@ interface Envelope {
   ticket: Ticket;
 }
 
+interface PanelSite {
+  site_id: string;
+  name: string;
+  area: string;
+  access_notes: string;
+}
+
+interface PanelMachine {
+  serial: string;
+  model: string;
+  type: string;
+  location_in_site: string;
+}
+
+/** Looked up from the register by the API. Internal only; never shown in chat. */
+interface CustomerPanel {
+  verified: boolean;
+  phone: string;
+  customer_id: string | null;
+  company: string | null;
+  contact_name: string | null;
+  contact_role: string | null;
+  site: PanelSite | null;
+  machine: PanelMachine | null;
+  stated_name: string | null;
+  stated_company: string | null;
+  stated_site: string | null;
+}
+
 interface ApprovalResponse {
   error?: string;
   envelope?: Envelope;
@@ -62,6 +91,50 @@ interface ApprovalResponse {
   english?: string;
   language?: string;
   usedEnglishFallback?: boolean;
+}
+
+/**
+ * Every time on this page is Dubai time and says so. A dispatcher reading an
+ * unlabelled timestamp in their own browser's zone could agree a visit for
+ * the wrong hour, and the customer is the one who waits in.
+ */
+const DUBAI = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Dubai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+function dubaiTime(iso: string): string {
+  const when = new Date(iso);
+  if (Number.isNaN(when.getTime())) return iso;
+  // en-GB gives "08/12/2026, 10:30"; the comma reads badly next to a label.
+  return `${DUBAI.format(when).replace(",", "")} Dubai`;
+}
+
+/** The same teal as the chat page's bar, so the two pages look related. */
+const BRAND = "#075E54";
+
+/**
+ * Checked here as well as in the API. The API is the real guard; this is so
+ * the dispatcher learns the form is incomplete without a round trip, and
+ * learns about EVERY empty field at once rather than one per attempt.
+ */
+const APPROVAL_FIELDS = [
+  { key: "date", label: "a date" },
+  { key: "windowFrom", label: "a start time" },
+  { key: "windowTo", label: "an end time" },
+  { key: "dispatcherName", label: "your name" },
+] as const;
+
+type ApprovalField = (typeof APPROVAL_FIELDS)[number]["key"];
+
+function listWords(items: string[]): string {
+  if (items.length <= 1) return items[0] ?? "";
+  return `${items.slice(0, -1).join(", ")} and ${items.at(-1) ?? ""}`;
 }
 
 const STATUS_STYLE: Record<string, string> = {
@@ -72,6 +145,7 @@ const STATUS_STYLE: Record<string, string> = {
 
 export default function DispatcherPage() {
   const [envelopes, setEnvelopes] = useState<Envelope[]>([]);
+  const [panels, setPanels] = useState<Record<string, CustomerPanel>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [raw, setRaw] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -84,16 +158,28 @@ export default function DispatcherPage() {
   const [dispatcherName, setDispatcherName] = useState("");
   const [calledBack, setCalledBack] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
+  /** Which approval fields were empty on the last attempt, so they can be marked. */
+  const [missing, setMissing] = useState<ApprovalField[]>([]);
 
   // Written as a promise chain, not async/await: the state updates then happen
   // in callbacks, which is what the React lint rule wants from an effect.
   const load = useCallback(
     (): Promise<void> =>
       fetch("/api/dispatcher/queue")
-        .then((response) => response.json() as Promise<{ envelopes?: Envelope[]; error?: string }>)
+        .then(
+          (response) =>
+            response.json() as Promise<{
+              envelopes?: Envelope[];
+              panels?: Record<string, CustomerPanel>;
+              error?: string;
+            }>,
+        )
         .then((data) => {
           if (data.error) setError(data.error);
-          else setEnvelopes(data.envelopes ?? []);
+          else {
+            setEnvelopes(data.envelopes ?? []);
+            setPanels(data.panels ?? {});
+          }
         })
         .catch(() => setError("Could not read the queue. Is the server still running?")),
     [],
@@ -105,15 +191,66 @@ export default function DispatcherPage() {
 
   const selected = envelopes.find((entry) => entry.ticket_id === selectedId) ?? null;
   const ticket = selected?.ticket ?? null;
+  const panel = selectedId ? (panels[selectedId] ?? null) : null;
+  const close = useCallback((): void => {
+    setSelectedId(null);
+    setResult(null);
+    setError(null);
+    setMissing([]);
+  }, []);
+
+  /** Typing into a field it complained about should clear the complaint. */
+  function fill(field: ApprovalField, set: (value: string) => void) {
+    return (value: string): void => {
+      set(value);
+      setMissing((old) => old.filter((name) => name !== field));
+      setError(null);
+    };
+  }
+
+  const fieldStyle = (field: ApprovalField): string =>
+    missing.includes(field)
+      ? "border-red-400 bg-red-50 ring-1 ring-red-300"
+      : "border-neutral-300";
+
+  // A panel over the page has to close the way every other one does, or the
+  // only way out is hunting for the X.
+  useEffect(() => {
+    if (!selectedId) return;
+
+    function closeOnEscape(event: KeyboardEvent): void {
+      if (event.key === "Escape") close();
+    }
+    document.addEventListener("keydown", closeOnEscape);
+    // The queue behind the drawer scrolling under the cursor reads as a bug.
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", closeOnEscape);
+      document.body.style.overflow = previous;
+    };
+  }, [selectedId, close]);
+
+  const decided = selected !== null && selected.dispatcher_state !== "pending";
   const blockedReason =
     ticket?.status === "needs_info"
       ? `This ticket is still missing information (${ticket.missing_info.join(", ") || "unknown"}). Complete it before confirming a visit.`
-      : selected && selected.dispatcher_state !== "pending"
-        ? `This ticket has already been ${selected.dispatcher_state}.`
-        : null;
+      : null;
 
   async function approve(): Promise<void> {
     if (!selected) return;
+
+    const values: Record<ApprovalField, string> = { date, windowFrom, windowTo, dispatcherName };
+    const blank = APPROVAL_FIELDS.filter((field) => !values[field.key].trim());
+    if (blank.length > 0) {
+      setMissing(blank.map((field) => field.key));
+      setError(
+        `Before confirming a visit, please fill in ${listWords(blank.map((field) => field.label))}.`,
+      );
+      return;
+    }
+
+    setMissing([]);
     setWorking(true);
     setError(null);
     setResult(null);
@@ -181,13 +318,20 @@ export default function DispatcherPage() {
           >
             Refresh
           </button>
-          <Link href="/" className="text-sm text-blue-700 underline">
+          <Link
+            href="/"
+            className="flex items-center gap-1.5 rounded px-3 py-1.5 text-sm font-medium text-white shadow-sm transition hover:brightness-110"
+            style={{ background: BRAND }}
+          >
+            <HomeIcon />
             Home
           </Link>
         </div>
       </header>
 
-      {error && (
+      {/* While the drawer is open it covers this, so the same message is
+          shown inside the drawer instead. */}
+      {error && !selected && (
         <p className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900">
           {error}
         </p>
@@ -232,7 +376,7 @@ export default function DispatcherPage() {
                 >
                   <td className="px-3 py-2 font-medium">{envelope.ticket_id}</td>
                   <td className="px-3 py-2 text-neutral-600">
-                    {envelope.created_at.replace("T", " ").slice(0, 16)}
+                    {dubaiTime(envelope.created_at)}
                   </td>
                   <td className="px-3 py-2">
                     {envelope.ticket.customer_verified ? (
@@ -267,18 +411,62 @@ export default function DispatcherPage() {
       </section>
 
       {selected && ticket && (
-        <section className="grid gap-4 lg:grid-cols-[2fr_1fr]">
-          <div className="space-y-3 rounded-lg border border-neutral-300 bg-white p-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-semibold">{selected.ticket_id}</h2>
-              <button
-                type="button"
-                onClick={() => setRaw((open) => !open)}
-                className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100"
-              >
-                {raw ? "Hide" : "Show"} raw JSON
-              </button>
+        <div className="fixed inset-0 z-40 flex justify-end">
+          {/* Dimming the queue is what makes the drawer read as "on top of"
+              rather than "part of" the page. Clicking it closes, as expected. */}
+          <button
+            type="button"
+            aria-label="Close the ticket"
+            onClick={close}
+            className="absolute inset-0 cursor-default bg-neutral-900/40"
+          />
+
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Ticket ${selected.ticket_id}`}
+            /* Wider than the usual half-screen slide-over: this one carries a
+               summary, the customer record and the approval form side by side,
+               and at 50% the two columns are too narrow to read. */
+            className="relative flex h-full w-full flex-col overflow-hidden border-l border-neutral-300 bg-neutral-50 shadow-2xl md:w-[85%] lg:w-[70%]"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-neutral-200 bg-white px-5 py-3">
+              <div>
+                <h2 className="text-lg font-semibold">{selected.ticket_id}</h2>
+                <p className="text-xs text-neutral-500">
+                  Created {dubaiTime(selected.created_at)}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRaw((open) => !open)}
+                  className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100"
+                >
+                  {raw ? "Hide" : "Show"} raw JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={close}
+                  aria-label="Close"
+                  className="flex h-8 w-8 items-center justify-center rounded-full text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
+                >
+                  <CloseIcon />
+                </button>
+              </div>
             </div>
+
+            {error && (
+              <p
+                role="alert"
+                className="border-b border-red-200 bg-red-50 px-5 py-3 text-sm font-medium text-red-900"
+              >
+                {error}
+              </p>
+            )}
+
+            <div className="grid flex-1 gap-4 overflow-y-auto p-5 lg:grid-cols-[2fr_1fr]">
+          <div className="space-y-3 rounded-lg border border-neutral-300 bg-white p-4">
 
             <Field label="Summary">{ticket.issue_summary_en}</Field>
             <Field label="Symptoms">{ticket.symptoms.join(" · ") || "—"}</Field>
@@ -381,6 +569,11 @@ export default function DispatcherPage() {
           </div>
 
           <div className="space-y-4">
+            {panel && <CustomerCard panel={panel} />}
+
+            {decided && selected ? (
+              <DecidedCard envelope={selected} />
+            ) : (
             <div className="space-y-2 rounded-lg border border-neutral-300 bg-white p-4">
               <h3 className="font-semibold">Confirm a visit</h3>
 
@@ -393,8 +586,8 @@ export default function DispatcherPage() {
                 <input
                   type="date"
                   value={date}
-                  onChange={(event) => setDate(event.target.value)}
-                  className="mt-1 w-full rounded border border-neutral-300 px-2 py-1"
+                  onChange={(event) => fill("date", setDate)(event.target.value)}
+                  className={`mt-1 w-full rounded border px-2 py-1 ${fieldStyle("date")}`}
                 />
               </label>
               <div className="flex gap-2">
@@ -403,8 +596,8 @@ export default function DispatcherPage() {
                   <input
                     type="time"
                     value={windowFrom}
-                    onChange={(event) => setWindowFrom(event.target.value)}
-                    className="mt-1 w-full rounded border border-neutral-300 px-2 py-1"
+                    onChange={(event) => fill("windowFrom", setWindowFrom)(event.target.value)}
+                    className={`mt-1 w-full rounded border px-2 py-1 ${fieldStyle("windowFrom")}`}
                   />
                 </label>
                 <label className="block flex-1 text-sm">
@@ -412,8 +605,8 @@ export default function DispatcherPage() {
                   <input
                     type="time"
                     value={windowTo}
-                    onChange={(event) => setWindowTo(event.target.value)}
-                    className="mt-1 w-full rounded border border-neutral-300 px-2 py-1"
+                    onChange={(event) => fill("windowTo", setWindowTo)(event.target.value)}
+                    className={`mt-1 w-full rounded border px-2 py-1 ${fieldStyle("windowTo")}`}
                   />
                 </label>
               </div>
@@ -421,9 +614,9 @@ export default function DispatcherPage() {
                 Your name
                 <input
                   value={dispatcherName}
-                  onChange={(event) => setDispatcherName(event.target.value)}
+                  onChange={(event) => fill("dispatcherName", setDispatcherName)(event.target.value)}
                   placeholder="Who is confirming this"
-                  className="mt-1 w-full rounded border border-neutral-300 px-2 py-1"
+                  className={`mt-1 w-full rounded border px-2 py-1 ${fieldStyle("dispatcherName")}`}
                 />
               </label>
 
@@ -453,7 +646,9 @@ export default function DispatcherPage() {
                 {working ? "Working…" : "Approve and send the confirmation"}
               </button>
             </div>
+            )}
 
+            {!decided && (
             <div className="space-y-2 rounded-lg border border-neutral-300 bg-white p-4">
               <h3 className="font-semibold">Reject</h3>
               <textarea
@@ -473,6 +668,7 @@ export default function DispatcherPage() {
               </button>
               <p className="text-xs text-neutral-500">Rejecting sends the customer nothing.</p>
             </div>
+            )}
 
             {result?.sent && (
               <div className="space-y-2 rounded-lg border border-emerald-400 bg-emerald-50 p-4 text-sm">
@@ -494,9 +690,167 @@ export default function DispatcherPage() {
               </div>
             )}
           </div>
-        </section>
+            </div>
+          </aside>
+        </div>
       )}
     </main>
+  );
+}
+
+function HomeIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-4 w-4 fill-none stroke-current" aria-hidden="true">
+      <path
+        d="M3 10.5 12 3l9 7.5M5.5 9.5V20h13V9.5M9.5 20v-5.5h5V20"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function CloseIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-5 w-5 fill-none stroke-current" aria-hidden="true">
+      <path d="M6 6l12 12M18 6 6 18" strokeWidth="1.8" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/**
+ * A ticket somebody has already decided. The form is replaced rather than
+ * disabled: a greyed-out date box invites a second dispatcher to try anyway,
+ * and the only thing they actually need to see is what was agreed and who
+ * agreed it.
+ */
+function DecidedCard({ envelope }: { envelope: Envelope }) {
+  const approved = envelope.dispatcher_state === "approved";
+  return (
+    <div
+      className={`space-y-2 rounded-lg border p-4 ${
+        approved ? "border-emerald-400 bg-emerald-50" : "border-neutral-400 bg-neutral-100"
+      }`}
+    >
+      <h3 className="font-semibold">{approved ? "Visit confirmed" : "Rejected"}</h3>
+      {approved ? (
+        <dl className="space-y-1 text-sm">
+          <PanelRow label="Confirmed for">{envelope.confirmed_visit ?? "—"}</PanelRow>
+          <PanelRow label="By">{envelope.dispatcher_name ?? "—"}</PanelRow>
+          <PanelRow label="Agreed at">{dubaiTime(envelope.updated_at)}</PanelRow>
+        </dl>
+      ) : (
+        <dl className="space-y-1 text-sm">
+          <PanelRow label="Reason">{envelope.rejected_reason ?? "—"}</PanelRow>
+          <PanelRow label="Rejected at">{dubaiTime(envelope.updated_at)}</PanelRow>
+        </dl>
+      )}
+      <p className="text-xs text-neutral-600">
+        {approved
+          ? "The customer has been sent this time. Confirming again would send a second, contradictory message."
+          : "The customer was sent nothing. A human decides what happens next."}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * Who the dispatcher is about to phone. For a verified sender this is the
+ * register; for an unverified one it is only what they claimed, and the panel
+ * says so in red rather than quietly showing claims in the same style as
+ * facts. None of it is ever sent to the customer.
+ */
+function CustomerCard({ panel }: { panel: CustomerPanel }) {
+  if (!panel.verified) {
+    return (
+      <div className="space-y-2 rounded-lg border border-red-300 bg-red-50 p-4">
+        <h3 className="font-semibold text-red-900">
+          UNVERIFIED — details as stated by the sender
+        </h3>
+        <p className="text-xs text-red-800">
+          Nothing below is from our records. Call back on this number and confirm identity before
+          booking anything.
+        </p>
+        <dl className="space-y-1 text-sm">
+          <PanelRow label="Phone">{panel.phone}</PanelRow>
+          <PanelRow label="Says their name is">{panel.stated_name ?? "not given"}</PanelRow>
+          <PanelRow label="Says the company is">{panel.stated_company ?? "not given"}</PanelRow>
+          <PanelRow label="Says the site is">{panel.stated_site ?? "not given"}</PanelRow>
+        </dl>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2 rounded-lg border border-neutral-300 bg-white p-4">
+      <h3 className="font-semibold">
+        Customer <span className="text-xs font-normal text-neutral-500">(from our records)</span>
+      </h3>
+      <dl className="space-y-1 text-sm">
+        <PanelRow label="Company">
+          {panel.company ?? "—"}
+          {panel.customer_id && (
+            <span className="ml-1 text-neutral-500">({panel.customer_id})</span>
+          )}
+        </PanelRow>
+        <PanelRow label="Contact">
+          {panel.contact_name ?? "—"}
+          {panel.contact_role && <span className="ml-1 text-neutral-500">({panel.contact_role})</span>}
+        </PanelRow>
+        <PanelRow label="Phone">
+          {panel.phone}
+          <span className="ml-2 rounded bg-green-100 px-1.5 py-0.5 text-xs text-green-900">
+            verified
+          </span>
+        </PanelRow>
+      </dl>
+
+      <div>
+        <span className="text-xs tracking-wide text-neutral-500 uppercase">Site</span>
+        {panel.site ? (
+          <div className="text-sm">
+            <p className="font-medium">
+              {panel.site.name}{" "}
+              <span className="font-normal text-neutral-500">
+                — {panel.site.area} ({panel.site.site_id})
+              </span>
+            </p>
+            {panel.site.access_notes && (
+              <p className="mt-0.5 text-neutral-600">Access: {panel.site.access_notes}</p>
+            )}
+          </div>
+        ) : (
+          <p className="text-sm text-amber-800">Not confirmed yet.</p>
+        )}
+      </div>
+
+      <div>
+        <span className="text-xs tracking-wide text-neutral-500 uppercase">Matched machine</span>
+        {panel.machine ? (
+          <div className="text-sm">
+            <p className="font-medium">
+              {panel.machine.model}{" "}
+              <span className="font-normal text-neutral-500">({panel.machine.type})</span>
+            </p>
+            <p className="text-neutral-600">
+              {panel.machine.serial} · {panel.machine.location_in_site}
+            </p>
+          </div>
+        ) : (
+          <p className="text-sm text-amber-800">No machine matched to our records yet.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function PanelRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex justify-between gap-3">
+      <dt className="shrink-0 text-neutral-500">{label}</dt>
+      <dd className="text-right break-words">{children}</dd>
+    </div>
   );
 }
 

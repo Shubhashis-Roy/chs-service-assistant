@@ -14,6 +14,10 @@ Keep these exactly as given, without changing digits or format:
 - ticket reference: {{ticket_id}}
 - confirmed visit: {{approved_slot}}
 
+You may translate the weekday and month names and the words "Dubai time"
+into {{customer_language}}. Every digit must survive exactly as given: the
+day number, both times, and the ticket reference.
+
 Do not add any information, promises, prices, or technician names.
 Return only JSON: {"message": "..."}
 

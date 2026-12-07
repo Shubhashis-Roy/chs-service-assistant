@@ -16,7 +16,11 @@ Return only JSON matching the given schema. Write everything in English.
 Rules:
 1. issue_summary_en: 2-3 plain sentences a technician can act on: what
    machine, what is wrong, since when, any error code, business impact.
-   Use only facts from the inputs.
+   Use only facts from the inputs. Report what the CUSTOMER SAID, attributed
+   to them ("Customer reports that the chamber 1 cold room is not cooling"),
+   and never present a machine, a site or a location as confirmed unless the
+   case facts show it was matched in our records. If it was not matched, say
+   "as described by the customer".
 2. symptoms: short English phrases, as the customer described them.
    Do not diagnose or add causes.
 3. error_codes: exactly as shown or stated. Empty list if none.
@@ -28,9 +32,17 @@ Rules:
 5. attachments: for each voice note or photo, a short description_en.
 6. missing_info: list anything the technician or dispatcher still needs
    (e.g. "machine serial not confirmed", "site not confirmed").
-7. notes_for_dispatcher: anything useful that is not in other fields, for
-   example the English meaning of a time the customer requested, or the
-   customer's business constraints. Never write a confirmed time.
+7. notes_for_dispatcher: facts only - what the customer said, what is
+   unclear, and what should be verified. For example the English meaning of
+   a time the customer requested, or their business constraints.
+   Never write a confirmed time.
+   Only call a time a request if the case facts have a requested time
+   recorded. A time the customer mentioned about their own day ("patients
+   from 2pm", "the shop opens at 9") is a business constraint: write it as
+   one, never as "the customer requested service for 2pm".
+   Never tell the dispatcher what to do, how quickly to act, or who to send:
+   "Ensure a technician is dispatched as soon as possible" is an instruction,
+   not a fact, and the dispatcher is the one who decides it.
 8. If something is unknown, say so. Never invent facts.`;
 
 export const TICKET_SCHEMA: JsonSchema = {

@@ -36,6 +36,7 @@ const SAMPLE_VALUES: Record<string, Record<string, string>> = {
     emergency_line: EMERGENCY_LINE,
     desk_status: "open",
     now_dubai: "2026-12-07 09:30 (Asia/Dubai)",
+    still_missing: "- machine not identified",
   },
   confirmation: {
     customer_language: "hi",
@@ -91,6 +92,7 @@ describe("every prompt renders", () => {
       "desk_status",
       "emergency_line",
       "now_dubai",
+      "still_missing",
     ]);
     expect(render(CONVERSATION_PROMPT, SAMPLE_VALUES.conversation!)).toContain(EMERGENCY_LINE);
   });

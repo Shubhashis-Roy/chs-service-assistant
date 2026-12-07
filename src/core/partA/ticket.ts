@@ -169,6 +169,57 @@ export function findDuplicate(
   return null;
 }
 
+/**
+ * The kinds of equipment a customer can describe in words, and the words the
+ * register uses for the same thing. Deliberately a small keyword table rather
+ * than anything clever: it only has to answer "is this obviously not one of
+ * the machines we have on file for them", and a wrong guess here costs the
+ * dispatcher one extra question on a call they are making anyway.
+ */
+const EQUIPMENT_KINDS: { kind: string; words: string[] }[] = [
+  { kind: "cold room", words: ["cold room", "coldroom", "cold-room", "cold store", "chiller room", "freezer room", "walk-in"] },
+  { kind: "freezer", words: ["freezer", "deep freeze"] },
+  { kind: "chiller", words: ["chiller"] },
+  { kind: "air conditioning unit", words: ["air conditioner", "air-conditioner", "air conditioning", "ac unit", "split ac", "split unit", "packaged ac", "vrf", "fcu", "ahu", "air handling"] },
+  { kind: "air compressor", words: ["compressor", "compressed air", "air dryer"] },
+  { kind: "ice machine", words: ["ice machine", "ice maker"] },
+];
+
+function kindOf(text: string): { kind: string; words: string[] } | null {
+  const haystack = text.toLowerCase();
+  for (const entry of EQUIPMENT_KINDS) {
+    if (entry.words.some((word) => haystack.includes(word))) return entry;
+  }
+  return null;
+}
+
+/**
+ * The customer describes equipment we have no record of them owning.
+ *
+ * This is a dispatcher-only note, never a reply: telling a customer "you do
+ * not have a cold room" would be both rude and wrong when the register is
+ * simply out of date. But a summary that states "the cold room at <their
+ * site>" as fact, when nothing on file matches, is how a technician ends up
+ * at the wrong place with the wrong parts.
+ */
+export function describedEquipmentMismatch(state: CaseState, repo: Repo): string | null {
+  if (!state.verified || !state.customerId) return null;
+  // Once a real machine is matched there is nothing to doubt.
+  if (state.facts.serial && state.facts.machineMatch !== "unknown") return null;
+
+  const described = kindOf(state.facts.machineDescription ?? "");
+  if (!described) return null;
+
+  const theirs = repo.listMachinesForCustomer(state.customerId);
+  const matches = theirs.some((machine) => {
+    const type = machine.type.toLowerCase().replace(/-/g, " ");
+    return described.words.some((word) => type.includes(word.replace(/-/g, " ")));
+  });
+  if (matches) return null;
+
+  return `Customer describes ${described.kind}; no matching machine on record for this customer. Confirm on call-back.`;
+}
+
 function contractLevelFor(state: CaseState, repo: Repo): string | null {
   // Rule 4, with one extra guard: a serial we have not tied to this customer
   // may belong to someone else, and their contract level is not ours to copy.
@@ -244,6 +295,8 @@ function assemble(input: AssembleInput): Ticket {
   if (duplicateOf) {
     notes.push(`Possible duplicate of ${duplicateOf} (same customer and machine).`);
   }
+  const mismatch = describedEquipmentMismatch(state, deps.repo);
+  if (mismatch) notes.push(mismatch);
 
   return {
     customer_id: state.customerId,

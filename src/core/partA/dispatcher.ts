@@ -2,6 +2,7 @@ import { getConfig, type Config } from "../shared/config.ts";
 import type { LlmClient } from "../shared/llm.ts";
 import type { RunLogger } from "../shared/logger.ts";
 import { createCaseStore, type CaseStore } from "./caseState.ts";
+import { DESK_TIMEZONE } from "./hours.ts";
 import { digitsOnly, normaliseDigits, scanReply } from "./guardrails.ts";
 import { createCaseLlm } from "./llmFactory.ts";
 import { createOutbox, type Outbox } from "./outbox.ts";
@@ -109,8 +110,43 @@ export function sortQueueForDispatcher(envelopes: TicketEnvelope[]): TicketEnvel
   });
 }
 
-export function formatSlot(input: ApproveInput): string {
+/** The machine form, stored on the envelope and sorted on. Not customer text. */
+export function formatSlot(input: SlotFields): string {
   return `${input.date} ${input.windowFrom}-${input.windowTo}`;
+}
+
+const FRIENDLY_DATE = new Intl.DateTimeFormat("en-GB", {
+  timeZone: DESK_TIMEZONE,
+  weekday: "long",
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+});
+
+/**
+ * What the customer actually reads: "Wednesday 9 December 2026, 10:00-12:00
+ * (Dubai time)".
+ *
+ * "2026-12-09" is a date a technician can parse and a customer has to decode,
+ * and the weekday is the part people really check a booking against. The zone
+ * is named because a customer may not be in it.
+ *
+ * Built at midday UTC so the calendar day is the same in Dubai whatever the
+ * offset is, then named by Intl in Dubai's zone - the +04 offset is never
+ * written down here. The date and the times are the dispatcher's own Dubai
+ * wall clock, so they are passed through untouched.
+ */
+export type SlotFields = Pick<ApproveInput, "date" | "windowFrom" | "windowTo">;
+
+export function friendlySlot(input: SlotFields): string {
+  const day = new Date(`${input.date}T12:00:00Z`);
+  // An unparseable date must not lose the booking; the machine form is still
+  // correct, just less pleasant.
+  if (Number.isNaN(day.getTime())) return formatSlot(input);
+  // en-GB writes "Wednesday, 9 December 2026"; the comma reads badly before
+  // the second one in front of the times.
+  const date = FRIENDLY_DATE.format(day).replace(",", "");
+  return `${date}, ${input.windowFrom}-${input.windowTo} (Dubai time)`;
 }
 
 /** The exact English sentence the customer gets, written here and not by a model. */
@@ -156,6 +192,16 @@ export async function approveVisit(
   const deps = buildDeps(found.case_id, { ...overrides, config, queue });
   const { ticket } = found;
 
+  if (found.dispatcher_state === "approved") {
+    // Naming the time and the person is what makes this useful: the second
+    // dispatcher can see whether the booking they were about to make is the
+    // same one, without leaving the page.
+    throw new DispatcherError(
+      `Ticket ${ticketId} is already confirmed for ${found.confirmed_visit ?? "a visit"} ` +
+        `by ${found.dispatcher_name ?? "another dispatcher"}. ` +
+        `Reject it first if the visit has to change.`,
+    );
+  }
   if (found.dispatcher_state !== "pending") {
     throw new DispatcherError(`Ticket ${ticketId} has already been ${found.dispatcher_state}.`);
   }
@@ -176,7 +222,10 @@ export async function approveVisit(
   }
 
   const slot = formatSlot(input);
-  const english = confirmationEnglish(ticketId, slot);
+  // Everything the customer sees, and everything the translation is checked
+  // against, uses the readable form. The machine form is only stored.
+  const readable = friendlySlot(input);
+  const english = confirmationEnglish(ticketId, readable);
   const caseState = deps.caseStore.load(found.case_id);
   const language = caseState?.replyLanguage ?? ticket.customer_language ?? "en";
 
@@ -190,12 +239,12 @@ export async function approveVisit(
         prompt: render(CONFIRMATION_PROMPT, {
           customer_language: language,
           ticket_id: ticketId,
-          approved_slot: slot,
+          approved_slot: readable,
         }),
         schema: CONFIRMATION_SCHEMA,
       });
 
-      if (translationIsFaithful(translated.message, ticketId, slot)) {
+      if (translationIsFaithful(translated.message, ticketId, readable)) {
         message = translated.message;
       } else {
         usedEnglishFallback = true;

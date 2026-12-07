@@ -1,12 +1,16 @@
 import { getConfig } from "@/src/core/shared/config.ts";
-import { caseIdFromPhone } from "@/src/core/partA/caseState.ts";
-import { withCaseLock } from "@/src/core/partA/caseLock.ts";
-import { resetCase } from "@/src/core/partA/engine.ts";
-import { createQueue } from "@/src/core/partA/queue.ts";
+import { createConversations } from "@/src/core/partA/conversations.ts";
 import { normalisePhone } from "@/src/core/partA/repo.ts";
 import { badRequest, failed, ok } from "../../_lib/http.ts";
 
-/** Starts this phone's conversation again, ticket included. */
+/**
+ * Moves this phone number to a brand new conversation.
+ *
+ * Nothing is deleted. The previous case file, its outbox entries and its
+ * ticket all stay exactly where they are - the dispatcher may be working on
+ * that ticket right now - and the chat page simply starts asking about the
+ * new case id instead.
+ */
 export async function POST(request: Request): Promise<Response> {
   let body: unknown;
   try {
@@ -20,15 +24,10 @@ export async function POST(request: Request): Promise<Response> {
     return badRequest(`"phone" is required`);
   }
 
-  const caseId = caseIdFromPhone(normalisePhone(phoneRaw));
   try {
-    await withCaseLock(caseId, async () => {
-      resetCase(caseId);
-      // The draft ticket goes with it; a new conversation is a new request.
-      createQueue(getConfig()).remove(caseId);
-    });
+    const caseId = createConversations(getConfig()).start(normalisePhone(phoneRaw));
     return ok({ caseId, reset: true });
   } catch (error) {
-    return failed(error, "Could not reset the conversation");
+    return failed(error, "Could not start a new conversation");
   }
 }

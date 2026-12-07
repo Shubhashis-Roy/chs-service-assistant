@@ -181,6 +181,28 @@ npm run llm:smoke # real API call: transcribes a voice note, reads a photo
   (`../AIL-2611_takehome_candidate_pack/sample_data/`, left untouched as
   the original).
 
+## Assumptions
+
+Decisions the brief left open, made here and enforced in code:
+
+- **Who gets the emergency line.** A safety case always gets it, in every
+  reply, whatever the hour. Any **P1** also gets it **while the desk is
+  closed** — by our own urgency definition a P1 is "stock or life at risk",
+  and with the desk shut there is otherwise nobody that customer can reach
+  until it opens. **P2–P4 never get it**: a line everybody is given is a line
+  nobody answers. A non-safety P1 gets the number *without* the "switch the
+  equipment off at the isolator" advice, because switching a failing cold
+  room off would destroy the very stock the P1 is about.
+  (`needsEmergencyLine` in `src/core/partA/safety.ts`.)
+- **Desk hours are code's to mention, not the model's.** The conversation
+  prompt forbids mentioning whether the desk is open, and the engine appends
+  one fixed note to the same message. Both saying it produced it twice.
+- **"New conversation" starts a new case, it does not erase one.** The old
+  case file, its outbox entries and its ticket all stay: the dispatcher may
+  already be working on that ticket. (`src/core/partA/conversations.ts`.)
+- **A reply must ask for what is still missing.** "What is missing" is
+  computed by code, shown to the model, and checked after it answers.
+
 ## What is mocked
 
 - **WhatsApp itself.** Messages go in and out through `handleInbound` and

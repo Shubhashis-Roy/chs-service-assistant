@@ -57,6 +57,17 @@ export interface IntakeResult {
   modelText: string | null;
   /** What goes into the ticket's original_messages. */
   originalText: string;
+  /**
+   * Only what the customer themselves wrote or said: typed words, a voice
+   * note's transcript, a photo's caption. Empty for a photo sent on its own,
+   * because a photo has no words.
+   *
+   * This is what the chat page shows back to them. `originalText` may also
+   * carry what *we* made of a file ("[photo: a controller showing alarm
+   * A12]") - true, useful on the ticket, and not something the customer
+   * typed, so it must not appear in their own message bubble.
+   */
+  customerText: string;
   /** Language signal from this message, if any. */
   language: string | null;
   attachment: CaseAttachment | null;
@@ -78,6 +89,7 @@ function tooLarge(
   return {
     modelText: null,
     originalText: `[${message.type}: file too large (${message.bytes.byteLength} bytes, limit ${limit})]`,
+    customerText: "",
     language: null,
     attachment: {
       type: message.type,
@@ -105,6 +117,7 @@ async function readVoice(
     return {
       modelText: null,
       originalText: `[voice note: unsupported file type ${message.fileName}]`,
+      customerText: "",
       language: null,
       attachment: {
         type: "voice",
@@ -133,6 +146,7 @@ async function readVoice(
     return {
       modelText: null,
       originalText: `[voice note could not be understood: ${heard.unclear_reason ?? "unclear audio"}]`,
+      customerText: "",
       language: null,
       attachment: {
         type: "voice",
@@ -151,6 +165,8 @@ async function readVoice(
   return {
     modelText: `[voice note, language ${heard.language}] ${heard.transcript_original}\n(English: ${english})`,
     originalText: heard.transcript_original,
+    // A voice note is the customer speaking, so the transcript is their words.
+    customerText: heard.transcript_original,
     language: heard.language,
     attachment: {
       type: "voice",
@@ -178,6 +194,7 @@ async function readImage(
     return {
       modelText: null,
       originalText: `[photo: unsupported file type ${message.fileName}]`,
+      customerText: "",
       language: null,
       attachment: {
         type: "image",
@@ -199,6 +216,7 @@ async function readImage(
     return {
       modelText: null,
       originalText: `[photo could not be read: ${seen.unreadable_reason ?? "unreadable"}]`,
+      customerText: "",
       language: null,
       attachment: {
         type: "image",
@@ -220,6 +238,7 @@ async function readImage(
     return {
       modelText: null,
       originalText: `[photo: ${seen.description_en}]`,
+      customerText: "",
       language: null,
       attachment: {
         type: "image",
@@ -252,6 +271,7 @@ async function readImage(
       `[photo read by system: ${summary}]\n${seen.description_en}\n` +
       `Any serial above is only what the photo appears to show. Check it with find_machine before relying on it.`,
     originalText: `[photo: ${seen.description_en}]`,
+    customerText: "",
     language: null,
     attachment: {
       type: "image",
@@ -273,6 +293,7 @@ export function intakeText(message: Extract<InboundMessage, { type: "text" }>): 
     return {
       modelText: null,
       originalText: "",
+      customerText: "",
       language: null,
       attachment: null,
       problem: "empty_text",
@@ -286,6 +307,7 @@ export function intakeText(message: Extract<InboundMessage, { type: "text" }>): 
   return {
     modelText: tooLong ? `${text.slice(0, MAX_TEXT_CHARS)}\n[message truncated]` : text,
     originalText: text,
+    customerText: text,
     language: null,
     attachment: null,
     problem: null,
@@ -319,6 +341,7 @@ function withCaption(result: IntakeResult, raw: string | undefined): IntakeResul
     ...result,
     modelText: `${forModel}\n${aboutTheFile}`,
     originalText: result.originalText ? `${caption}\n${result.originalText}` : caption,
+    customerText: result.customerText ? `${caption}\n${result.customerText}` : caption,
     problem: null,
     truncatedFrom: tooLong ? caption.length : result.truncatedFrom,
   };

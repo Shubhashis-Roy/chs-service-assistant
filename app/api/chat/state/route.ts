@@ -1,5 +1,6 @@
 import { getConfig } from "@/src/core/shared/config.ts";
-import { caseIdFromPhone, createCaseStore } from "@/src/core/partA/caseState.ts";
+import { createCaseStore } from "@/src/core/partA/caseState.ts";
+import { createConversations } from "@/src/core/partA/conversations.ts";
 import { caseLogFile } from "@/src/core/partA/llmFactory.ts";
 import { createOutbox } from "@/src/core/partA/outbox.ts";
 import { createQueue } from "@/src/core/partA/queue.ts";
@@ -19,7 +20,7 @@ export async function GET(request: Request): Promise<Response> {
   try {
     const config = getConfig();
     const phone = normalisePhone(phoneRaw);
-    const caseId = caseIdFromPhone(phone);
+    const caseId = createConversations(config).current(phone);
 
     const state = createCaseStore(config).load(caseId);
     const outbound = createOutbox(config).forCase(caseId);

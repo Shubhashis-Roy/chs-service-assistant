@@ -1,5 +1,5 @@
 import { EMERGENCY_LINE } from "../shared/config.ts";
-import { applyFacts, addNote, type CaseState } from "./caseState.ts";
+import { applyFacts, addNote, type CaseState, type Urgency } from "./caseState.ts";
 import { fallbackMessage } from "./fallbacks.ts";
 import { digitsOnly, normaliseDigits } from "./guardrails.ts";
 
@@ -151,6 +151,24 @@ export function applySafetyRules(state: CaseState, texts: string[]): CaseState {
   return next;
 }
 
+/**
+ * Who gets the emergency number.
+ *
+ * ASSUMPTION (also in the README): a safety case always gets it, and any P1
+ * gets it while the desk is closed. A P1 that is not a safety risk is still
+ * "stock or life at risk" by our own urgency definition, and with the desk
+ * shut there is otherwise nobody for that customer to reach until morning.
+ * P2-P4 never get it: a line that everyone is given is a line nobody answers.
+ */
+export function needsEmergencyLine(options: {
+  safetyConcern: boolean;
+  urgency: Urgency | null;
+  deskClosed: boolean;
+}): boolean {
+  if (options.safetyConcern) return true;
+  return options.urgency === "P1" && options.deskClosed;
+}
+
 /** Digit-insensitive: the model may write the number in Arabic-Indic digits. */
 export function containsEmergencyLine(text: string, line: string = EMERGENCY_LINE): boolean {
   return digitsOnly(text).includes(digitsOnly(line));
@@ -169,6 +187,20 @@ export function ensureSafetyMessage(
 ): string {
   if (containsEmergencyLine(reply, line)) return reply;
   return `${reply.trim()}\n\n${fallbackMessage("safety_message", language, { line })}`;
+}
+
+/**
+ * A P1 that is not a safety case. It gets the number but NOT the isolator
+ * instruction: telling someone whose cold room is failing to switch it off
+ * would destroy exactly the stock the P1 is about.
+ */
+export function ensureEmergencyLine(
+  reply: string,
+  language: string,
+  line: string = EMERGENCY_LINE,
+): string {
+  if (containsEmergencyLine(reply, line)) return reply;
+  return `${reply.trim()}\n\n${fallbackMessage("emergency_line_note", language, { line })}`;
 }
 
 export const __testing = { DIRECT_RISK, WATER_WORDS, ELECTRICAL_WORDS, normaliseDigits };

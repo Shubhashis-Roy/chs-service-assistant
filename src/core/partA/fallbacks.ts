@@ -24,6 +24,8 @@ export const FALLBACK_KEYS = [
   "conversation_stalled",
   "safety_message",
   "outside_hours_note",
+  "ask_missing",
+  "emergency_line_note",
 ] as const;
 
 export type FallbackKey = (typeof FALLBACK_KEYS)[number];
@@ -52,6 +54,10 @@ const EN: Messages = {
     "For your safety: if it is safe to do so, switch the equipment off at the isolator, keep everyone away from the area, and call our emergency line {{line}}.",
   outside_hours_note:
     "Our dispatcher desk is closed at the moment. The team will respond when the desk opens.",
+  ask_missing:
+    "Which machine is it? Please send the serial number or a photo of its nameplate.",
+  emergency_line_note:
+    "If this gets worse before the desk opens, you can reach our emergency line {{line}}.",
 };
 
 const AR: Messages = {
@@ -75,6 +81,10 @@ const AR: Messages = {
     "من أجل سلامتك: إذا كان ذلك آمنًا، أوقف تشغيل الجهاز من مفتاح العزل، وأبعد الجميع عن المكان، واتصل بخط الطوارئ {{line}}.",
   outside_hours_note:
     "مكتب الجدولة مغلق حاليًا. سيرد عليك الفريق فور فتح المكتب.",
+  ask_missing:
+    "أي جهاز هو؟ يرجى إرسال الرقم التسلسلي أو صورة للوحة بياناته.",
+  emergency_line_note:
+    "إذا ساءت الحالة قبل فتح المكتب، يمكنك الاتصال بخط الطوارئ {{line}}.",
 };
 
 const HI: Messages = {
@@ -98,6 +108,10 @@ const HI: Messages = {
     "आपकी सुरक्षा के लिए: यदि सुरक्षित हो तो उपकरण को आइसोलेटर से बंद कर दें, सभी को उस जगह से दूर रखें, और हमारी आपातकालीन लाइन {{line}} पर कॉल करें।",
   outside_hours_note:
     "हमारा डिस्पैचर डेस्क इस समय बंद है। डेस्क खुलते ही टीम आपसे संपर्क करेगी।",
+  ask_missing:
+    "यह कौन सी मशीन है? कृपया सीरियल नंबर या उसकी नेमप्लेट की फ़ोटो भेजें।",
+  emergency_line_note:
+    "यदि डेस्क खुलने से पहले स्थिति और बिगड़े, तो आप हमारी आपातकालीन लाइन {{line}} पर कॉल कर सकते हैं।",
 };
 
 const UR: Messages = {
@@ -121,6 +135,10 @@ const UR: Messages = {
     "آپ کی حفاظت کے لیے: اگر محفوظ ہو تو آلہ آئسولیٹر سے بند کر دیں، سب کو اس جگہ سے دور رکھیں، اور ہماری ایمرجنسی لائن {{line}} پر کال کریں۔",
   outside_hours_note:
     "ہمارا ڈسپیچر ڈیسک اس وقت بند ہے۔ ڈیسک کھلتے ہی ٹیم آپ سے رابطہ کرے گی۔",
+  ask_missing:
+    "یہ کون سی مشین ہے؟ براہِ کرم سیریل نمبر یا اس کی نیم پلیٹ کی تصویر بھیجیں۔",
+  emergency_line_note:
+    "اگر ڈیسک کھلنے سے پہلے صورتحال زیادہ خراب ہو جائے تو آپ ہماری ایمرجنسی لائن {{line}} پر رابطہ کر سکتے ہیں۔",
 };
 
 const BY_LANGUAGE: Record<SupportedLanguage, Messages> = { en: EN, ar: AR, hi: HI, ur: UR };

@@ -19,7 +19,13 @@ import {
   type CaseStore,
 } from "./caseState.ts";
 import { fallbackMessage, type FallbackKey } from "./fallbacks.ts";
-import { describeViolations, scanReply, type Violation } from "./guardrails.ts";
+import {
+  asksAQuestion,
+  describeViolations,
+  mentionsRequestedTime,
+  scanReply,
+  type Violation,
+} from "./guardrails.ts";
 import { createClock, deskStatus, formatDubai, type Clock } from "./hours.ts";
 import { intake, type InboundMessage, type IntakeResult } from "./intake.ts";
 import { createCaseLlm, type CaseLlm } from "./llmFactory.ts";
@@ -28,8 +34,15 @@ import { CONVERSATION_PROMPT, CONVERSATION_TOOLS, render } from "./prompts/index
 import { createQueue, type Queue, type TicketEnvelope } from "./queue.ts";
 import { createOutbox, type Outbox } from "./outbox.ts";
 import { createRepo, type Repo } from "./repo.ts";
-import { applySafetyRules, ensureSafetyMessage } from "./safety.ts";
-import { buildCodeOnlyTicket, buildTicket, validateTicket, type Ticket } from "./ticket.ts";
+import { applySafetyRules, ensureEmergencyLine, ensureSafetyMessage, needsEmergencyLine } from "./safety.ts";
+import {
+  buildCodeOnlyTicket,
+  buildTicket,
+  computeMissingInfo,
+  computeStatus,
+  validateTicket,
+  type Ticket,
+} from "./ticket.ts";
 import { runToolCalls } from "./tools.ts";
 
 /**
@@ -179,7 +192,9 @@ interface ConversationOutcome {
 async function runConversation(
   state: CaseState,
   deps: EngineDeps,
-  systemPrompt: string,
+  // A function, not a string: a tool call can fill in the machine, and the
+  // model should see the shorter missing list on the very next round.
+  systemFor: (state: CaseState) => string,
 ): Promise<ConversationOutcome> {
   let next = state;
   let reportedLanguage: string | null = null;
@@ -187,7 +202,7 @@ async function runConversation(
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
     const result = await deps.llm.chatWithTools({
       step: "chat",
-      system: systemPrompt,
+      system: systemFor(next),
       turns: next.history,
       tools: CONVERSATION_TOOLS,
     });
@@ -296,6 +311,109 @@ async function enforceGuardrails(
   };
 }
 
+/** What the model is shown under "What is still missing". */
+function formatMissing(missing: string[]): string {
+  if (missing.length === 0) return "(nothing is missing - the case is complete)";
+  return missing.map((item) => `- ${item}`).join("\n");
+}
+
+/**
+ * Faults in a reply that the guardrail cannot see, because they are about
+ * what the reply FAILS to do rather than what it says.
+ */
+function replyProblems(
+  state: CaseState,
+  missing: string[],
+  status: string,
+  text: string,
+): string[] {
+  const problems: string[] = [];
+
+  // An incomplete ticket and a reply that asks nothing leaves the customer
+  // believing we have what we need. The ticket then waits on a call-back for
+  // something they would have typed in ten seconds.
+  if (missing.length > 0 && status !== "escalated_to_human_now" && !asksAQuestion(text)) {
+    problems.push(
+      `The case is not complete. Still missing: ${missing.join("; ")}. ` +
+        `Ask the customer for those, as one or two short questions, and do NOT say the ` +
+        `request is logged or that the team will contact them - it is not finished yet.`,
+    );
+  }
+
+  // Rule 10 in reverse: inventing a request the customer never made puts a
+  // time in front of the dispatcher that nobody asked for.
+  if (!state.facts.requestedTimeVerbatim && mentionsRequestedTime(text)) {
+    problems.push(
+      `The customer has not asked for a visit time, so do not say a requested time was ` +
+        `passed on. Remove that. A business deadline they mentioned is context, not a request.`,
+    );
+  }
+
+  return problems;
+}
+
+/**
+ * One rewrite, then we stop. The reply we already have is safe - it has been
+ * through the guardrail - so a failed or still-wrong rewrite simply keeps it.
+ */
+async function reviseReply(
+  state: CaseState,
+  deps: EngineDeps,
+  systemPrompt: string,
+  candidate: string,
+  candidateSignature: string | undefined,
+  problems: string[],
+): Promise<{ text: string; signature: string | undefined }> {
+  const unchanged = { text: candidate, signature: candidateSignature };
+
+  deps.logger.log("reply_revision_requested", {
+    caseId: state.caseId,
+    problems,
+    reply: candidate,
+  });
+
+  try {
+    const retried = await deps.llm.chatWithTools({
+      step: "chat",
+      system: systemPrompt,
+      turns: [
+        ...state.history,
+        {
+          role: "model",
+          text: candidate,
+          ...(candidateSignature ? { textThoughtSignature: candidateSignature } : {}),
+        },
+        {
+          role: "user",
+          text:
+            `The service desk checked your reply before sending it. ${problems.join(" ")} ` +
+            `Rewrite the whole reply in the same language, keeping it short. ` +
+            `Do not state or repeat any time, date, day, price or cover level.`,
+        },
+      ],
+      tools: CONVERSATION_TOOLS,
+    });
+
+    const second = retried.text?.trim() ?? "";
+    if (!second) return unchanged;
+
+    // A rewrite is a fresh reply and gets the same checks as the first one.
+    if (checkReply(state, deps.repo, second).length > 0) {
+      deps.logger.log("reply_revision_rejected", { caseId: state.caseId, reply: second });
+      return unchanged;
+    }
+
+    deps.logger.log("reply_revised", { caseId: state.caseId, reply: second });
+    return { text: second, signature: retried.textThoughtSignature };
+  } catch (error) {
+    deps.logger.log("reply_revision_failed", {
+      caseId: state.caseId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return unchanged;
+  }
+}
+
 function queueTicket(
   state: CaseState,
   deps: EngineDeps,
@@ -402,7 +520,10 @@ export async function handleInbound(
   state = addInbound(state, {
     ts: now.toISOString(),
     kind: message.type,
-    text: heard.originalText,
+    // The customer's own words, not our reading of their file: the chat page
+    // shows this back to them, and nobody wants to see an English description
+    // of the photo they just took sitting inside their own message.
+    text: heard.customerText,
     file: message.type === "text" ? null : message.fileName,
   });
 
@@ -443,12 +564,16 @@ export async function handleInbound(
   state = addTurn(state, { role: "user", text: heard.modelText ?? heard.originalText });
 
   // --- 4. The model, with its tools ---------------------------------------
-  const systemPrompt = render(CONVERSATION_PROMPT, {
-    customer_language: state.replyLanguage,
-    emergency_line: EMERGENCY_LINE,
-    desk_status: deskStatus(now),
-    now_dubai: formatDubai(now),
-  });
+  const systemFor = (current: CaseState): string =>
+    render(CONVERSATION_PROMPT, {
+      customer_language: current.replyLanguage,
+      emergency_line: EMERGENCY_LINE,
+      desk_status: deskStatus(now),
+      now_dubai: formatDubai(now),
+      // Computed by code from the case, so "what is still missing" means the
+      // same thing in the prompt, on the ticket and in the check below.
+      still_missing: formatMissing(computeMissingInfo(current)),
+    });
 
   let replyText: string;
   let replySignature: string | undefined;
@@ -456,7 +581,7 @@ export async function handleInbound(
   let guardrailBlocks: Violation[] = [];
 
   try {
-    const outcome = await runConversation(state, deps, systemPrompt);
+    const outcome = await runConversation(state, deps, systemFor);
     state = outcome.state;
 
     // The model may have identified the language better than the script did.
@@ -473,6 +598,8 @@ export async function handleInbound(
       // --- 5. Safety first, whatever the model concluded ------------------
     const spokenText = [heard.originalText, ...state.facts.symptoms].join(" \n");
     state = applySafetyRules(state, [spokenText]);
+
+    const systemPrompt = systemFor(state);
 
     if (!outcome.text?.trim()) {
       replyText = fallbackMessage("safe_generic_ack", state.replyLanguage);
@@ -492,18 +619,68 @@ export async function handleInbound(
       // replaced or rewrote them, we have no signature for the new text.
       if (replyText === outcome.text) replySignature = outcome.textThoughtSignature;
     }
+
+    // --- 5b. Did the reply actually do its job? -------------------------
+    const missing = computeMissingInfo(state);
+    const status = computeStatus(state, missing);
+
+    // A fixed message is already the fallback; asking the model to rewrite
+    // one of ours would only risk a worse reply.
+    if (fallbackUsed === null) {
+      const problems = replyProblems(state, missing, status, replyText);
+      if (problems.length > 0) {
+        const revised = await reviseReply(
+          state,
+          deps,
+          systemPrompt,
+          replyText,
+          replySignature,
+          problems,
+        );
+        replyText = revised.text;
+        replySignature = revised.signature;
+      }
+    }
+
+    // Last resort: the model was told what was missing, then asked to ask,
+    // and still asked nothing. A fixed question is better than a dead end.
+    if (missing.length > 0 && status !== "escalated_to_human_now" && !asksAQuestion(replyText)) {
+      replyText = `${replyText.trim()}\n\n${fallbackMessage("ask_missing", state.replyLanguage)}`;
+      replySignature = undefined;
+      deps.logger.log("ask_missing_appended", { caseId: state.caseId, missing });
+    }
   } catch (error) {
     return failGracefully(state, deps, now, error, replies);
   }
 
-  // --- 6. A P1 customer must get the emergency line -----------------------
-  if (state.facts.safetyConcern) {
-    const withSafety = ensureSafetyMessage(replyText, state.replyLanguage, EMERGENCY_LINE);
-    // Appending our own text makes the model's signature no longer describe
-    // this reply, so it is dropped rather than sent back on different words.
-    if (withSafety !== replyText) replySignature = undefined;
-    replyText = withSafety;
+  // --- 6. The emergency line, and the desk note, in this one message ------
+  const deskClosed = deskStatus(now) === "closed";
+  const asWritten = replyText;
+
+  if (
+    needsEmergencyLine({
+      safetyConcern: state.facts.safetyConcern,
+      urgency: state.facts.urgencySuggested,
+      deskClosed,
+    })
+  ) {
+    replyText = state.facts.safetyConcern
+      ? ensureSafetyMessage(replyText, state.replyLanguage, EMERGENCY_LINE)
+      : ensureEmergencyLine(replyText, state.replyLanguage, EMERGENCY_LINE);
   }
+
+  // One message, one note. The prompt tells the model not to mention desk
+  // hours at all, so this is the only place the customer hears about them;
+  // sending it as a second bubble is what produced the duplicate.
+  if (deskClosed && !state.outsideHoursNotified) {
+    const note = fallbackMessage("outside_hours_note", state.replyLanguage);
+    if (!replyText.includes(note)) replyText = `${replyText.trim()}\n\n${note}`;
+    state = markOutsideHoursNotified(state);
+  }
+
+  // Appending our own text makes the model's signature no longer describe
+  // this reply, so it is dropped rather than sent back on different words.
+  if (replyText !== asWritten) replySignature = undefined;
 
   state = addTurn(state, {
     role: "model",
@@ -516,16 +693,6 @@ export async function handleInbound(
     source: "assistant",
     fallback: fallbackUsed,
   });
-
-  if (deskStatus(now) === "closed" && !state.outsideHoursNotified) {
-    replies.push({
-      text: fallbackMessage("outside_hours_note", state.replyLanguage),
-      language: state.replyLanguage,
-      source: "assistant",
-      fallback: "outside_hours_note",
-    });
-    state = markOutsideHoursNotified(state);
-  }
 
   // --- 7. The ticket, once there is something to put in it ----------------
   if (state.facts.symptoms.length > 0 || state.facts.safetyConcern) {

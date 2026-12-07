@@ -92,6 +92,55 @@ describe("a photo sent with a caption", () => {
   });
 });
 
+describe("what the customer is shown as their own message", () => {
+  it("is the caption, not our reading of the photo", async () => {
+    const result = await intake(
+      { type: "image", fileName: "plate.png", bytes: BYTES, caption: "Compressor stopped" },
+      readablePhoto(),
+    );
+
+    expect(result.customerText).toBe("Compressor stopped");
+    expect(result.customerText).not.toContain("nameplate");
+    // The description is not lost - it still goes on the ticket.
+    expect(result.originalText).toContain("A nameplate on an outdoor unit.");
+  });
+
+  it("is empty for a photo sent on its own, because the customer wrote nothing", async () => {
+    const result = await intake({ type: "image", fileName: "plate.png", bytes: BYTES }, readablePhoto());
+
+    expect(result.customerText).toBe("");
+    expect(result.originalText).toContain("A nameplate on an outdoor unit.");
+  });
+
+  it("is the transcript for a voice note: those are the customer's own words", async () => {
+    const llm = fakeLlmClient({
+      structured: () => ({
+        is_clear: true,
+        language: "ur",
+        transcript_original: "کمپریسر بند ہے",
+        transcript_en: "The compressor has stopped",
+        unclear_reason: null,
+      }),
+    });
+
+    const result = await intake({ type: "voice", fileName: "note.m4a", bytes: BYTES }, llm);
+
+    expect(result.customerText).toBe("کمپریسر بند ہے");
+    // The English is for the ticket's readers, not for the sender's own bubble.
+    expect(result.customerText).not.toContain("The compressor has stopped");
+  });
+
+  it("is only the typed words when the file could not be used at all", async () => {
+    const result = await intake(
+      { type: "image", fileName: "huge.png", bytes: new Uint8Array(11 * 1024 * 1024), caption: "AC is dead" },
+      readablePhoto(),
+    );
+
+    expect(result.customerText).toBe("AC is dead");
+    expect(result.customerText).not.toContain("too large");
+  });
+});
+
 describe("a voice note sent with a caption", () => {
   it("keeps both the transcript and the words", async () => {
     const llm = fakeLlmClient({

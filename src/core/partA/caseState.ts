@@ -60,7 +60,11 @@ export interface CaseAttachment {
 export interface InboundRecord {
   ts: string;
   kind: "text" | "voice" | "image";
-  /** The words, the transcript, or a note about the file. */
+  /**
+   * Only what the customer wrote or said - typed words, a voice transcript, a
+   * photo's caption - because this is replayed to them as their own message.
+   * Empty for a photo with no caption; `file` is what there is to show.
+   */
   text: string;
   /** Path under data/, for playing back an attachment. Null for text. */
   file: string | null;

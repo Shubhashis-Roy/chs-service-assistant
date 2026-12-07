@@ -195,6 +195,44 @@ const RULES: Rule[] = [
     detail: "an Urdu time-window promise",
   },
 
+  // --- "shortly", which is a promise with the number left out -------------
+  // The customer hears "within the hour" and the dispatcher meant "this
+  // week". Only the dispatcher may put a time in front of a customer, so the
+  // assistant says what will happen, never when. Our own fixed outside-hours
+  // note says "when the desk opens", which states no timeframe at all.
+  {
+    code: "duration_promise",
+    pattern: /\b(shortly|soon|asap|a\.s\.a\.p\.|immediately|momentarily|imminently)\b/i,
+    detail: "a vague timing word",
+  },
+  {
+    code: "duration_promise",
+    pattern: /\b(jald|jaldi|turant|foran|fauran)\b/i,
+    detail: "a romanised Hindi/Urdu vague timing word",
+  },
+  {
+    code: "duration_promise",
+    pattern: arabicWords([
+      "\u0642\u0631\u064A\u0628\u0627",
+      "\u0642\u0631\u064A\u0628\u064B\u0627",
+      "\u0641\u0648\u0631\u0627",
+      "\u0641\u0648\u0631\u064B\u0627",
+      "\u062C\u0644\u062F",
+      "\u0641\u0648\u0631\u06CC",
+    ]),
+    detail: "an Arabic or Urdu vague timing word",
+  },
+  {
+    code: "duration_promise",
+    pattern: hindiWords([
+      "\u091C\u0932\u094D\u0926",
+      "\u091C\u0932\u094D\u0926\u0940",
+      "\u0924\u0941\u0930\u0902\u0924",
+      "\u0936\u0940\u0918\u094D\u0930",
+    ]),
+    detail: "a Hindi vague timing word",
+  },
+
   // --- an arrival window ---------------------------------------------------
   {
     code: "arrival_window",
@@ -384,9 +422,52 @@ export function scanReply(text: string, options: ScanOptions = {}): Violation[] 
   return violations;
 }
 
+/**
+ * Arabic and Urdu use \u061F, everything else "?". A reply with neither asked
+ * the customer nothing, which is a problem when the ticket is still missing
+ * something they could tell us.
+ */
+export function asksAQuestion(text: string): boolean {
+  return text.includes("?") || text.includes("\u061F");
+}
+
+/**
+ * Phrases that tell a customer we have passed on a time they asked for. Said
+ * when they never asked for one, it invents a request the dispatcher will act
+ * on: "we have patients from 2pm" is business context, not a visit request.
+ *
+ * Deliberately a short list of the phrasings our own prompt produces, not an
+ * attempt at every way of saying it. It only triggers one regeneration.
+ */
+const REQUESTED_TIME_PHRASES = [
+  // English
+  "requested time",
+  "time you requested",
+  "time you asked for",
+  "time you have requested",
+  "preferred time",
+  // Arabic
+  "\u0627\u0644\u0648\u0642\u062A \u0627\u0644\u0630\u064A \u0637\u0644\u0628\u062A",
+  "\u0627\u0644\u0648\u0642\u062A \u0627\u0644\u0645\u0637\u0644\u0648\u0628",
+  "\u0648\u0642\u062A\u0643 \u0627\u0644\u0645\u0641\u0636\u0644",
+  // Hindi
+  "\u0905\u0928\u0941\u0930\u094B\u0927\u093F\u0924 \u0938\u092E\u092F",
+  "\u092E\u093E\u0902\u0917\u093E \u0917\u092F\u093E \u0938\u092E\u092F",
+  "\u0906\u092A\u0915\u093E \u092C\u0924\u093E\u092F\u093E \u0938\u092E\u092F",
+  // Urdu
+  "\u0645\u0637\u0644\u0648\u0628\u06C1 \u0648\u0642\u062A",
+  "\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u06A9\u0631\u062F\u06C1 \u0648\u0642\u062A",
+  "\u0622\u067E \u06A9\u0627 \u0648\u0642\u062A",
+];
+
+export function mentionsRequestedTime(text: string): boolean {
+  const haystack = text.toLowerCase();
+  return REQUESTED_TIME_PHRASES.some((phrase) => haystack.includes(phrase));
+}
+
 /** One line we can hand back to the model so it knows what to fix. */
 export function describeViolations(violations: Violation[]): string {
   return violations.map((violation) => violation.detail).join("; ");
 }
 
-export const __testing = { prepare, prepareForSecrets, RULES };
+export const __testing = { prepare, prepareForSecrets, RULES, REQUESTED_TIME_PHRASES };

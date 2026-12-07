@@ -7,6 +7,7 @@ import {
   approveVisit,
   confirmationEnglish,
   DispatcherError,
+  friendlySlot,
   rejectTicket,
   translationIsFaithful,
   type DispatcherDeps,
@@ -139,7 +140,7 @@ describe("approveVisit", () => {
     expect(result.envelope.dispatcher_state).toBe("approved");
     expect(result.envelope.confirmed_visit).toBe("2026-12-08 10:00-12:00");
     expect(result.envelope.dispatcher_name).toBe("Dispatcher One");
-    expect(result.message).toBe(confirmationEnglish(ticketId, "2026-12-08 10:00-12:00"));
+    expect(result.message).toBe(confirmationEnglish(ticketId, friendlySlot(SLOT)));
 
     const sent = outbox.read();
     expect(sent).toHaveLength(1);
@@ -179,7 +180,7 @@ describe("approveVisit", () => {
 
     expect(result.usedEnglishFallback).toBe(true);
     expect(result.language).toBe("en");
-    expect(result.message).toContain("2026-12-08 10:00-12:00");
+    expect(result.message).toContain("Tuesday 8 December 2026, 10:00-12:00 (Dubai time)");
   });
 
   it("falls back to English when the model is unavailable", async () => {
@@ -229,13 +230,50 @@ describe("approveVisit", () => {
     ).rejects.toThrow(/missing information/);
   });
 
-  it("refuses to approve the same ticket twice", async () => {
+  it("refuses to approve the same ticket twice, and sends nothing the second time", async () => {
     const { ticketId } = queueTicket({ verified: true, language: "en", caseId: "case-twice" });
     await approveVisit(ticketId, { ...SLOT, dispatcherName: "Dispatcher One" }, deps());
 
+    const afterFirst = outbox.read().length;
+
     await expect(
       approveVisit(ticketId, { ...SLOT, dispatcherName: "Dispatcher Two" }, deps()),
-    ).rejects.toThrow(/already been approved/);
+    ).rejects.toThrow(/already confirmed for .* by Dispatcher One/);
+
+    // The customer must not receive a second confirmation for one visit.
+    expect(outbox.read()).toHaveLength(afterFirst);
+
+    const envelope = queue.findByTicketId(ticketId);
+    expect(envelope?.dispatcher_name).toBe("Dispatcher One");
+  });
+
+  it("writes the date in words, in Dubai time", async () => {
+    const { ticketId } = queueTicket({ verified: true, language: "en", caseId: "case-friendly" });
+
+    const result = await approveVisit(
+      ticketId,
+      { date: "2026-12-09", windowFrom: "10:00", windowTo: "12:00", dispatcherName: "Dispatcher One" },
+      deps(),
+    );
+
+    expect(result.message).toBe(
+      `Your service visit for ticket ${ticketId} is confirmed for ` +
+        `Wednesday 9 December 2026, 10:00-12:00 (Dubai time). ` +
+        `Our team will contact you if anything changes.`,
+    );
+    // The stored value stays machine-readable; only the customer text changed.
+    expect(result.envelope.confirmed_visit).toBe("2026-12-09 10:00-12:00");
+  });
+
+  it("keeps a translation that renames the weekday but keeps every digit", () => {
+    const readable = friendlySlot({ date: "2026-12-09", windowFrom: "10:00", windowTo: "12:00" });
+
+    const arabic = "\u0632\u064A\u0627\u0631\u0629 CHS-0001 \u0645\u0624\u0643\u062F\u0629 \u064A\u0648\u0645 \u0627\u0644\u0623\u0631\u0628\u0639\u0627\u0621 9 \u062F\u064A\u0633\u0645\u0628\u0631 2026\u060C 10:00-12:00 (\u0628\u062A\u0648\u0642\u064A\u062A \u062F\u0628\u064A).";
+    expect(translationIsFaithful(arabic, "CHS-0001", readable)).toBe(true);
+
+    // The same message with the day number dropped is not the same message.
+    const missingDay = arabic.replace(" 9 ", " ");
+    expect(translationIsFaithful(missingDay, "CHS-0001", readable)).toBe(false);
   });
 
   it("requires a dispatcher name, so a confirmation always has an owner", async () => {
