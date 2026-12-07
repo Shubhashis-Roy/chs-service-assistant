@@ -8,6 +8,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
  * posts a message to /api/chat/message and shows whatever came back. Anything
  * that looks like a decision here (what to reply, whether to make a ticket,
  * what a customer may be told) was made in src/core.
+ *
+ * The styling imitates a familiar green messaging app so a reviewer sees what
+ * the customer would see on a phone. It is a simulator, not that product: no
+ * logo, icon or brand name is used anywhere.
  */
 
 interface Contact {
@@ -61,11 +65,29 @@ interface PendingAttachment {
 
 const POLL_MS = 3_000;
 
+/** The palette of the app this stands in for, kept in one place. */
+const BAR = "#075E54";
+const CANVAS = "#ECE5DD";
+const OUTGOING = "#DCF8C6";
+const SEND = "#00A884";
+
 const STATUS_STYLE: Record<string, string> = {
   pending_dispatcher_review: "bg-blue-100 text-blue-900",
   needs_info: "bg-amber-100 text-amber-900",
   escalated_to_human_now: "bg-red-100 text-red-900",
 };
+
+/** Phone-style clock on a bubble: 24 hour, no seconds, no date. */
+const CLOCK = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+function clockTime(ts: string): string {
+  const when = new Date(ts);
+  return Number.isNaN(when.getTime()) ? "" : CLOCK.format(when);
+}
 
 export default function ChatPage() {
   const [contacts, setContacts] = useState<Contact[]>([]);
@@ -81,6 +103,7 @@ export default function ChatPage() {
   const [notices, setNotices] = useState<string[]>([]);
   const [blocks, setBlocks] = useState<Violation[]>([]);
   const [panelOpen, setPanelOpen] = useState(false);
+  const [attachOpen, setAttachOpen] = useState(false);
 
   const voiceInput = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
@@ -208,24 +231,29 @@ export default function ChatPage() {
   }
 
   return (
-    <main className="mx-auto flex max-w-6xl flex-col gap-4 p-4 sm:p-6">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold">Chat (customer side)</h1>
-          <p className="text-sm text-neutral-600">
-            Stands in for WhatsApp. Pick a sender, or use a number that is not on the records.
-          </p>
-        </div>
-        <Link href="/" className="text-sm text-blue-700 underline">
-          Home
-        </Link>
-      </header>
+    <main className="flex min-h-screen flex-col items-center gap-6 bg-neutral-200 p-8 lg:flex-row lg:items-start lg:justify-center">
+      {/* 38rem is the home page's content width (max-w-2xl less its p-8), so the
+          chat column lines up with the cards there. */}
+      <div className="flex h-[min(82vh,900px)] w-full max-w-[38rem] flex-col overflow-hidden rounded-xl bg-white shadow-lg">
+        <header className="flex items-center gap-3 px-3 py-2 text-white" style={{ background: BAR }}>
+          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white/25 text-lg font-semibold">
+            C
+          </span>
+          <div className="min-w-0 flex-1 leading-tight">
+            <p className="truncate font-medium">CHS Service</p>
+            <p className="truncate text-xs text-white/70">
+              {sending ? "typing…" : "WhatsApp simulator"}
+            </p>
+          </div>
+          <Link href="/" className="text-xs text-white/80 underline underline-offset-2">
+            Home
+          </Link>
+        </header>
 
-      <section className="flex flex-wrap items-end gap-3 rounded-lg border border-neutral-300 bg-white p-3">
-        <label className="text-sm">
-          <span className="block text-neutral-500">Sender</span>
+        {/* Not part of the phone: the controls a reviewer needs to drive it. */}
+        <section className="flex flex-wrap items-center gap-2 border-b border-neutral-200 bg-neutral-100 px-3 py-2 text-xs">
           <select
-            className="mt-1 w-72 rounded border border-neutral-300 px-2 py-1"
+            className="min-w-0 flex-1 rounded border border-neutral-300 bg-white px-2 py-1"
             value={useCustom ? "__custom" : phone}
             onChange={(event) => {
               const value = event.target.value;
@@ -244,13 +272,10 @@ export default function ChatPage() {
             ))}
             <option value="__custom">Custom number…</option>
           </select>
-        </label>
 
-        {useCustom && (
-          <label className="text-sm">
-            <span className="block text-neutral-500">Custom number</span>
+          {useCustom && (
             <input
-              className="mt-1 w-56 rounded border border-neutral-300 px-2 py-1"
+              className="w-36 rounded border border-neutral-300 bg-white px-2 py-1"
               placeholder="+971500009999"
               value={customPhone}
               onChange={(event) => {
@@ -258,75 +283,133 @@ export default function ChatPage() {
                 setCustomPhone(event.target.value);
               }}
             />
-          </label>
-        )}
+          )}
 
-        <button
-          type="button"
-          onClick={() => void reset()}
-          className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-100"
+          <button
+            type="button"
+            onClick={() => void reset()}
+            className="rounded border border-neutral-300 bg-white px-2 py-1 hover:bg-neutral-50"
+          >
+            New conversation
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPanelOpen((open) => !open)}
+            className="rounded border border-neutral-300 bg-white px-2 py-1 hover:bg-neutral-50"
+          >
+            {panelOpen ? "Hide" : "Show"} internal view
+          </button>
+        </section>
+
+        <div
+          className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-3 py-3"
+          style={{ background: CANVAS }}
         >
-          New conversation
-        </button>
+          {state?.messages.length === 0 && (
+            <p className="mx-auto w-fit rounded-full bg-white/80 px-3 py-1 text-center text-[11px] text-neutral-600 shadow-sm">
+              No messages yet. Say what is wrong with the equipment.
+            </p>
+          )}
 
-        <button
-          type="button"
-          onClick={() => setPanelOpen((open) => !open)}
-          className="ml-auto rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-100"
-        >
-          {panelOpen ? "Hide" : "Show"} internal view
-        </button>
-      </section>
+          {state?.messages.map((message, index) => (
+            <Bubble key={`${message.ts}-${index}`} message={message} />
+          ))}
 
-      <div className="flex flex-col gap-4 lg:flex-row">
-        <section className="flex min-h-[28rem] flex-1 flex-col rounded-lg border border-neutral-300 bg-neutral-50">
-          <div className="flex-1 space-y-2 overflow-y-auto p-3">
-            {state?.messages.length === 0 && (
-              <p className="py-8 text-center text-sm text-neutral-500">
-                No messages yet. Say what is wrong with the equipment.
-              </p>
-            )}
+          {notices.map((notice, index) => (
+            <p
+              key={`${notice}-${index}`}
+              className="mx-auto w-fit rounded-full bg-[#FDF3C7] px-3 py-1 text-center text-[11px] text-neutral-700 shadow-sm"
+            >
+              {notice}
+            </p>
+          ))}
+          <div ref={bottom} />
+        </div>
 
-            {state?.messages.map((message, index) => (
-              <Bubble key={`${message.ts}-${index}`} message={message} />
-            ))}
+        <div className="space-y-2 bg-neutral-100 px-2 py-2">
+          {pending && (
+            <p className="flex items-center gap-2 px-1 text-[11px] text-neutral-600">
+              <span className="rounded-full bg-white px-2 py-0.5 shadow-sm">
+                {pending.kind === "voice" ? "Voice note" : "Photo"}: {pending.label}
+              </span>
+              <button type="button" className="text-neutral-500 underline" onClick={() => setPending(null)}>
+                remove
+              </button>
+            </p>
+          )}
 
-            {sending && (
-              <div className="max-w-[75%] rounded-lg bg-white px-3 py-2 text-sm text-neutral-500 shadow-sm">
-                typing…
+          <div className="relative flex items-end gap-2">
+            {attachOpen && (
+              <div className="absolute bottom-12 left-0 z-10 w-56 space-y-1 rounded-lg bg-white p-2 text-sm shadow-lg">
+                <label className="block cursor-pointer rounded px-2 py-1 hover:bg-neutral-100">
+                  Voice note
+                  <input
+                    ref={voiceInput}
+                    type="file"
+                    accept="audio/*"
+                    className="hidden"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (file) setPending({ kind: "voice", label: file.name, file });
+                      setAttachOpen(false);
+                    }}
+                  />
+                </label>
+
+                <label className="block cursor-pointer rounded px-2 py-1 hover:bg-neutral-100">
+                  Photo
+                  <input
+                    ref={imageInput}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (file) setPending({ kind: "image", label: file.name, file });
+                      setAttachOpen(false);
+                    }}
+                  />
+                </label>
+
+                <label className="block px-2 py-1 text-xs text-neutral-500">
+                  Sample file
+                  <select
+                    className="mt-1 w-full rounded border border-neutral-300 px-1 py-1 text-sm text-neutral-900"
+                    value={pending?.sample ?? ""}
+                    onChange={(event) => {
+                      const chosen = samples.find((sample) => sample.file === event.target.value);
+                      setPending(
+                        chosen
+                          ? { kind: chosen.kind, label: chosen.label, sample: chosen.file }
+                          : null,
+                      );
+                      if (chosen) setAttachOpen(false);
+                    }}
+                  >
+                    <option value="">(none)</option>
+                    {samples.map((sample) => (
+                      <option key={sample.file} value={sample.file}>
+                        {sample.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
             )}
 
-            {notices.map((notice, index) => (
-              <p
-                key={`${notice}-${index}`}
-                className="mx-auto w-fit rounded bg-amber-100 px-3 py-1 text-center text-xs text-amber-900"
+            <div className="flex flex-1 items-center gap-1 rounded-full bg-white px-2 py-1 shadow-sm">
+              <button
+                type="button"
+                aria-label="Attach a file"
+                aria-expanded={attachOpen}
+                onClick={() => setAttachOpen((open) => !open)}
+                className="flex h-8 w-8 items-center justify-center rounded-full text-neutral-500 hover:bg-neutral-100"
               >
-                {notice}
-              </p>
-            ))}
-            <div ref={bottom} />
-          </div>
-
-          <div className="space-y-2 border-t border-neutral-300 bg-white p-3">
-            {pending && (
-              <p className="flex items-center gap-2 text-xs text-neutral-600">
-                <span className="rounded bg-neutral-200 px-2 py-0.5">
-                  {pending.kind === "voice" ? "Voice note" : "Photo"}: {pending.label}
-                </span>
-                <button
-                  type="button"
-                  className="text-blue-700 underline"
-                  onClick={() => setPending(null)}
-                >
-                  remove
-                </button>
-              </p>
-            )}
-
-            <div className="flex gap-2">
+                <Paperclip />
+              </button>
               <input
-                className="flex-1 rounded border border-neutral-300 px-3 py-2"
+                className="min-w-0 flex-1 bg-transparent px-1 py-1 text-sm outline-none"
                 dir="auto"
                 placeholder="Type a message…"
                 value={text}
@@ -339,107 +422,70 @@ export default function ChatPage() {
                   }
                 }}
               />
-              <button
-                type="button"
-                onClick={() => void send()}
-                disabled={sending}
-                className="rounded bg-emerald-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-              >
-                {sending ? "Sending…" : "Send"}
-              </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-600">
-              <label className="cursor-pointer rounded border border-neutral-300 px-2 py-1 hover:bg-neutral-100">
-                Attach voice note
-                <input
-                  ref={voiceInput}
-                  type="file"
-                  accept="audio/*"
-                  className="hidden"
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    if (file) setPending({ kind: "voice", label: file.name, file });
-                  }}
-                />
-              </label>
-
-              <label className="cursor-pointer rounded border border-neutral-300 px-2 py-1 hover:bg-neutral-100">
-                Attach photo
-                <input
-                  ref={imageInput}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    if (file) setPending({ kind: "image", label: file.name, file });
-                  }}
-                />
-              </label>
-
-              <label className="flex items-center gap-1">
-                Sample files
-                <select
-                  className="rounded border border-neutral-300 px-2 py-1"
-                  value={pending?.sample ?? ""}
-                  onChange={(event) => {
-                    const chosen = samples.find((sample) => sample.file === event.target.value);
-                    setPending(
-                      chosen
-                        ? { kind: chosen.kind, label: chosen.label, sample: chosen.file }
-                        : null,
-                    );
-                  }}
-                >
-                  <option value="">(none)</option>
-                  {samples.map((sample) => (
-                    <option key={sample.file} value={sample.file}>
-                      {sample.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
+            <button
+              type="button"
+              aria-label="Send"
+              onClick={() => void send()}
+              disabled={sending}
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white shadow-sm disabled:opacity-50"
+              style={{ background: SEND }}
+            >
+              <SendArrow />
+            </button>
           </div>
-        </section>
-
-        {panelOpen && <InternalPanel state={state} blocks={blocks} />}
+        </div>
       </div>
+
+      {panelOpen && <InternalPanel state={state} blocks={blocks} />}
     </main>
   );
 }
 
 function Bubble({ message }: { message: TranscriptMessage }) {
-  if (message.role === "customer") {
-    return (
-      <div className="flex justify-end">
-        <div
-          dir="auto"
-          className="max-w-[75%] rounded-lg bg-emerald-100 px-3 py-2 text-sm whitespace-pre-wrap shadow-sm"
-        >
-          {message.text || <span className="text-neutral-500">(no text)</span>}
-          {message.attachment && <Attachment attachment={message.attachment} />}
-        </div>
-      </div>
-    );
-  }
-
+  const outgoing = message.role === "customer";
   const fromDispatcher = message.role === "dispatcher";
+  const time = clockTime(message.ts);
+
   return (
-    <div className="flex justify-start">
+    <div className={`flex ${outgoing ? "justify-end" : "justify-start"}`}>
       <div
         dir="auto"
-        className={`max-w-[75%] rounded-lg px-3 py-2 text-sm whitespace-pre-wrap shadow-sm ${
-          fromDispatcher ? "border border-blue-300 bg-blue-50" : "bg-white"
+        className={`relative max-w-[70%] rounded-lg px-2.5 pt-1.5 pb-1 text-sm whitespace-pre-wrap shadow-sm ${
+          outgoing ? "rounded-tr-none" : "rounded-tl-none bg-white"
         }`}
+        style={outgoing ? { background: OUTGOING } : undefined}
       >
+        {/* The little tail, drawn with borders so it needs no image. */}
+        <span
+          aria-hidden="true"
+          className={`absolute top-0 h-0 w-0 border-t-[8px] ${
+            outgoing
+              ? "-right-[7px] border-r-[8px] border-r-transparent"
+              : "-left-[7px] border-l-[8px] border-l-transparent border-t-white"
+          }`}
+          style={outgoing ? { borderTopColor: OUTGOING } : undefined}
+        />
+
         {fromDispatcher && (
-          <span className="mb-1 block text-[11px] font-semibold tracking-wide text-blue-800 uppercase">
-            Dispatcher
+          <span className="mb-0.5 block text-[11px] font-bold" style={{ color: BAR }}>
+            CHS Dispatcher
           </span>
         )}
-        {message.text}
+
+        {message.attachment && <Attachment attachment={message.attachment} />}
+
+        {message.text ? (
+          <span>{message.text}</span>
+        ) : (
+          !message.attachment && <span className="text-neutral-500">(no text)</span>
+        )}
+
+        <span className="float-right mt-1 ml-2 flex items-center gap-1 text-[10px] text-neutral-500 select-none">
+          {time}
+          {outgoing && <DoubleTick />}
+        </span>
       </div>
     </div>
   );
@@ -448,19 +494,54 @@ function Bubble({ message }: { message: TranscriptMessage }) {
 function Attachment({ attachment }: { attachment: { kind: "voice" | "image"; path: string } }) {
   const source = `/api/media?path=${encodeURIComponent(attachment.path)}`;
   if (attachment.kind === "voice") {
-    return <audio controls src={source} className="mt-2 w-56" />;
+    return <audio controls src={source} className="mb-1 block h-9 w-56 max-w-full" />;
   }
   return (
-    <a href={source} target="_blank" rel="noreferrer">
+    <a href={source} target="_blank" rel="noreferrer" className="mb-1 block">
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src={source} alt="Photo sent by the customer" className="mt-2 max-h-40 rounded" />
+      <img
+        src={source}
+        alt="Photo sent by the customer"
+        className="max-h-56 w-full rounded-md object-cover"
+      />
     </a>
+  );
+}
+
+/** Delivered-to-server ticks. Grey on purpose: nothing here is "read". */
+function DoubleTick() {
+  return (
+    <svg viewBox="0 0 18 12" className="h-3 w-4 fill-none stroke-neutral-500" aria-hidden="true">
+      <path d="M1 6.5 4.2 10 10.5 2" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M7 6.5 10.2 10 16.5 2" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function Paperclip() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-5 w-5 fill-none stroke-current" aria-hidden="true">
+      <path
+        d="M20 10.5 11.5 19a4.5 4.5 0 0 1-6.4-6.4l8.5-8.5a3 3 0 0 1 4.3 4.3l-8.5 8.5a1.5 1.5 0 0 1-2.1-2.1l7.8-7.8"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function SendArrow() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-5 w-5 fill-current" aria-hidden="true">
+      <path d="M3 20.5 21 12 3 3.5l3.6 7.2L15 12l-8.4 1.3z" />
+    </svg>
   );
 }
 
 function InternalPanel({ state, blocks }: { state: ChatState | null; blocks: Violation[] }) {
   return (
-    <aside className="w-full shrink-0 space-y-3 rounded-lg border border-neutral-400 bg-white p-3 text-sm lg:w-96">
+    <aside className="w-full max-w-[38rem] shrink-0 space-y-3 self-stretch overflow-y-auto rounded-lg border border-neutral-300 bg-neutral-100 p-3 text-sm shadow-sm lg:max-h-[min(82vh,900px)] lg:w-96 lg:max-w-none">
       <h2 className="font-semibold">
         Internal view{" "}
         <span className="font-normal text-neutral-500">(not visible to the customer)</span>
