@@ -50,6 +50,43 @@ export function meterCase(overrides: Partial<MeterCase> = {}): MeterCase {
   };
 }
 
+/**
+ * Two jobs in one building, one the code is sure about (T1) and one it is not
+ * (a lone R1, which is cannot_tell by the rule table). Small enough to read,
+ * and enough to exercise both confidence paths in the AI checks.
+ */
+export function twoJobNight(tariffPerKwh?: number): string {
+  const night = "2026-11-26";
+  return writeNight({
+    night,
+    tariffPerKwh,
+    meters: [
+      { meterId: "MTR-A0101", buildingId: "BLK-A", unit: "A-101", floor: 1, gatewayId: "GW-A1", installed: "2024-01-01", typicalKwhPerNight: 26.3 },
+      { meterId: "MTR-A0202", buildingId: "BLK-A", unit: "A-202", floor: 2, gatewayId: "GW-A2", installed: "2024-01-01", typicalKwhPerNight: 40.7 },
+    ],
+    flags: [
+      {
+        flagId: "F0001", meterId: "MTR-A0101", buildingId: "BLK-A", unit: "A-101", floor: 1,
+        rule: "T1", severity: "High", message: "Supply temperature out of range.",
+        nightsInARow: 2, firstFlaggedNight: "2026-11-25", supplyC: 120, returnC: 10, coolingKwh: 1000,
+      },
+      {
+        flagId: "F0002", meterId: "MTR-A0202", buildingId: "BLK-A", unit: "A-202", floor: 2,
+        rule: "R1", severity: "High", message: "Running total went backwards.",
+        nightsInARow: 1, firstFlaggedNight: night, supplyC: 8, returnC: 10, coolingKwh: 1500,
+      },
+    ],
+    readings: [
+      { meterId: "MTR-A0101", night: "2026-11-24", coolingKwh: 940, supplyC: 8, returnC: 10 },
+      { meterId: "MTR-A0101", night: "2026-11-25", coolingKwh: 970, supplyC: 120, returnC: 10 },
+      { meterId: "MTR-A0101", night, coolingKwh: 1000, supplyC: 120, returnC: 10 },
+      { meterId: "MTR-A0202", night: "2026-11-24", coolingKwh: 1920, supplyC: 8, returnC: 10 },
+      { meterId: "MTR-A0202", night: "2026-11-25", coolingKwh: 2000, supplyC: 8, returnC: 10 },
+      { meterId: "MTR-A0202", night, coolingKwh: 1500, supplyC: 8, returnC: 10 },
+    ],
+  });
+}
+
 export interface FlagSpec {
   flagId: string;
   meterId: string;

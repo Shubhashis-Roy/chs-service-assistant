@@ -1,0 +1,80 @@
+{
+  "recordedAt": "2026-12-08T14:10:55.216Z",
+  "step": "triage",
+  "key": "1d9b3bd17b7cb3de791847f9e451af02",
+  "request": {
+    "step": "triage",
+    "promptVersion": "42e16cbe6e70",
+    "system": "You write the morning work orders for a district cooling company in Dubai.\n\nReaders are the site team, the developer who runs the reading pipeline, the plant operator and\nthe billing team. Write plain, direct English. Short sentences. No marketing words, no jargon,\nno exclamation marks. British spelling.\n\nYou are given FACTS about each job. The facts were worked out by a program from last night's\nmeter files. They are the only thing you know.\n\nRules you must follow:\n1. Use only the facts given for that job. Never mention a meter, unit, floor, building, gateway\n   or rule code that is not in that job's facts.\n2. Never invent, change, round or add up a number. If a figure is not in the facts, do not\n   write a figure.\n3. Do not change the cause. Say the same cause the facts give, in your own plain words.\n4. Do not raise the confidence. If confidence is cannot_tell, your text must say plainly that\n   we cannot tell from this data which cause it is, and must not promise one.\n5. Do not write the owner, the urgency, the confidence, the money fields or a list of meter\n   ids as output fields. The program fills those in around your text.\n6. what_to_check is what a person does on site or at a desk, in order, one action per line.\n   Keep each line under about 20 words.\n7. Nothing you write is sent to anybody. A person reads and approves every work order first.",
+    "turns": [
+      {
+        "role": "user",
+        "text": "Write the text for 4 job(s).\n\nFor each job give:\n- cause_text: one or two sentences saying what has gone wrong, in plain words.\n- work_order.title: a short line a person can scan, naming the building and the problem.\n- work_order.what_to_check: the steps for whoever picks this up.\n- work_order.why_it_matters: one or two sentences on what it costs or risks, using only\n  the figures in the facts.\n\nReturn one entry per job, with the same group_id. FACTS:\n[\n  {\n    \"group_id\": \"BLK-B-F2-1\",\n    \"building_id\": \"BLK-B\",\n    \"building_name\": \"Block B\",\n    \"floors\": [\n      9\n    ],\n    \"meter_count\": 1,\n    \"meters\": [\n      {\n        \"meter_id\": \"MTR-B0913\",\n        \"unit\": \"B-913\",\n        \"floor\": 9,\n        \"gateway_id\": \"GW-B10\",\n        \"installed\": \"2024-09-30\",\n        \"typical_kwh_per_night\": 22.7,\n        \"nights_in_a_row\": 4,\n        \"first_flagged_night\": \"2026-11-23\",\n        \"gap_nights\": 1,\n        \"increment_kwh\": 0.8,\n        \"increment_per_night\": 0.8,\n        \"days_since_install\": 787,\n        \"recently_installed\": false,\n        \"also_flagged\": []\n      }\n    ],\n    \"rule\": \"F2\",\n    \"rule_in_plain_words\": \"Water flowing with no temperature difference for 3 nights\",\n    \"severity\": \"Low\",\n    \"usual_cause_from_the_rule_table\": \"a valve stuck open, or a failed actuator\",\n    \"shared_cause\": \"none\",\n    \"why_these_meters_are_together\": [\n      \"a single meter: nothing links it to another fault tonight\"\n    ],\n    \"dashboard_callout_note\": null,\n    \"cause_decided_by_code\": \"Usual cause for F2: a valve stuck open, or a failed actuator.\",\n    \"confidence\": \"high\",\n    \"confidence_reason\": \"F2 has one well-understood cause in the rule table.\",\n    \"owner\": \"site_team\",\n    \"urgency\": \"monitor\",\n    \"urgency_reason\": \"score 0: money 0 (AED 0.00/night), reach 0 (1 meter(s), 0.7% of the building), severity 0, running 4 night(s) 0\",\n    \"currency\": \"AED\",\n    \"bill_direction\": \"none\",\n    \"aed_per_night\": 0,\n    \"aed_total\": 0,\n    \"aed_if_billed_unchecked\": null,\n    \"how_the_money_was_worked_out\": [\n      \"F2: no effect on the bill. The waste is pump and chiller energy at the plant, which is not billed to the unit.\"\n    ],\n    \"notes\": []\n  },\n  {\n    \"group_id\": \"BLK-C-T3-1\",\n    \"building_id\": \"BLK-C\",\n    \"building_name\": \"Block C\",\n    \"floors\": [\n      15\n    ],\n    \"meter_count\": 1,\n    \"meters\": [\n      {\n        \"meter_id\": \"MTR-C1512\",\n        \"unit\": \"C-1512\",\n        \"floor\": 15,\n        \"gateway_id\": \"GW-C17\",\n        \"installed\": \"2024-07-01\",\n        \"typical_kwh_per_night\": 27.2,\n        \"nights_in_a_row\": 3,\n        \"first_flagged_night\": \"2026-11-24\",\n        \"gap_nights\": 1,\n        \"increment_kwh\": 19.4,\n        \"increment_per_night\": 19.4,\n        \"days_since_install\": 878,\n        \"recently_installed\": false,\n        \"also_flagged\": []\n      }\n    ],\n    \"rule\": \"T3\",\n    \"rule_in_plain_words\": \"Supply water too warm while water flows\",\n    \"severity\": \"Medium\",\n    \"usual_cause_from_the_rule_table\": \"on one meter a sensor; across a building, the central plant\",\n    \"shared_cause\": \"none\",\n    \"why_these_meters_are_together\": [\n      \"a single meter: nothing links it to another fault tonight\"\n    ],\n    \"dashboard_callout_note\": null,\n    \"cause_decided_by_code\": \"A supply temperature sensor on this meter is reading too warm.\",\n    \"confidence\": \"medium\",\n    \"confidence_reason\": \"Only this meter sees warm supply water, so the sensor is the likely cause, but a local pipework problem would look the same.\",\n    \"owner\": \"site_team\",\n    \"urgency\": \"monitor\",\n    \"urgency_reason\": \"score 1: money 0 (AED 0.00/night), reach 0 (1 meter(s), 0.5% of the building), severity 1, running 3 night(s) 0\",\n    \"currency\": \"AED\",\n    \"bill_direction\": \"none\",\n    \"aed_per_night\": 0,\n    \"aed_total\": 0,\n    \"aed_if_billed_unchecked\": null,\n    \"how_the_money_was_worked_out\": [\n      \"T3: the bill follows the cooling actually delivered, so it is unaffected. The flat is getting 29% less cooling than usual: a service problem, not a billing one.\"\n    ],\n    \"notes\": []\n  },\n  {\n    \"group_id\": \"BLK-D-F2-1\",\n    \"building_id\": \"BLK-D\",\n    \"building_name\": \"Block D\",\n    \"floors\": [\n      2\n    ],\n    \"meter_count\": 1,\n    \"meters\": [\n      {\n        \"meter_id\": \"MTR-D0204\",\n        \"unit\": \"D-204\",\n        \"floor\": 2,\n        \"gateway_id\": \"GW-D2\",\n        \"installed\": \"2025-06-03\",\n        \"typical_kwh_per_night\": 42.8,\n        \"nights_in_a_row\": 6,\n        \"first_flagged_night\": \"2026-11-21\",\n        \"gap_nights\": 1,\n        \"increment_kwh\": 1,\n        \"increment_per_night\": 1,\n        \"days_since_install\": 541,\n        \"recently_installed\": false,\n        \"also_flagged\": []\n      }\n    ],\n    \"rule\": \"F2\",\n    \"rule_in_plain_words\": \"Water flowing with no temperature difference for 3 nights\",\n    \"severity\": \"Low\",\n    \"usual_cause_from_the_rule_table\": \"a valve stuck open, or a failed actuator\",\n    \"shared_cause\": \"none\",\n    \"why_these_meters_are_together\": [\n      \"a single meter: nothing links it to another fault tonight\"\n    ],\n    \"dashboard_callout_note\": null,\n    \"cause_decided_by_code\": \"Usual cause for F2: a valve stuck open, or a failed actuator.\",\n    \"confidence\": \"high\",\n    \"confidence_reason\": \"F2 has one well-understood cause in the rule table.\",\n    \"owner\": \"site_team\",\n    \"urgency\": \"monitor\",\n    \"urgency_reason\": \"score 1: money 0 (AED 0.00/night), reach 0 (1 meter(s), 0.8% of the building), severity 0, running 6 night(s) 1\",\n    \"currency\": \"AED\",\n    \"bill_direction\": \"none\",\n    \"aed_per_night\": 0,\n    \"aed_total\": 0,\n    \"aed_if_billed_unchecked\": null,\n    \"how_the_money_was_worked_out\": [\n      \"F2: no effect on the bill. The waste is pump and chiller energy at the plant, which is not billed to the unit.\"\n    ],\n    \"notes\": []\n  },\n  {\n    \"group_id\": \"BLK-E-F2-1\",\n    \"building_id\": \"BLK-E\",\n    \"building_name\": \"Block E\",\n    \"floors\": [\n      6\n    ],\n    \"meter_count\": 1,\n    \"meters\": [\n      {\n        \"meter_id\": \"MTR-E0606\",\n        \"unit\": \"E-606\",\n        \"floor\": 6,\n        \"gateway_id\": \"GW-E6\",\n        \"installed\": \"2024-05-05\",\n        \"typical_kwh_per_night\": 25.1,\n        \"nights_in_a_row\": 3,\n        \"first_flagged_night\": \"2026-11-24\",\n        \"gap_nights\": 1,\n        \"increment_kwh\": 1.7,\n        \"increment_per_night\": 1.7,\n        \"days_since_install\": 935,\n        \"recently_installed\": false,\n        \"also_flagged\": []\n      }\n    ],\n    \"rule\": \"F2\",\n    \"rule_in_plain_words\": \"Water flowing with no temperature difference for 3 nights\",\n    \"severity\": \"Low\",\n    \"usual_cause_from_the_rule_table\": \"a valve stuck open, or a failed actuator\",\n    \"shared_cause\": \"none\",\n    \"why_these_meters_are_together\": [\n      \"a single meter: nothing links it to another fault tonight\"\n    ],\n    \"dashboard_callout_note\": null,\n    \"cause_decided_by_code\": \"Usual cause for F2: a valve stuck open, or a failed actuator.\",\n    \"confidence\": \"high\",\n    \"confidence_reason\": \"F2 has one well-understood cause in the rule table.\",\n    \"owner\": \"site_team\",\n    \"urgency\": \"monitor\",\n    \"urgency_reason\": \"score 0: money 0 (AED 0.00/night), reach 0 (1 meter(s), 1.1% of the building), severity 0, running 3 night(s) 0\",\n    \"currency\": \"AED\",\n    \"bill_direction\": \"none\",\n    \"aed_per_night\": 0,\n    \"aed_total\": 0,\n    \"aed_if_billed_unchecked\": null,\n    \"how_the_money_was_worked_out\": [\n      \"F2: no effect on the bill. The waste is pump and chiller energy at the plant, which is not billed to the unit.\"\n    ],\n    \"notes\": []\n  }\n]",
+        "files": []
+      }
+    ],
+    "responseSchema": {
+      "type": "object",
+      "properties": {
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "group_id": {
+                "type": "string"
+              },
+              "cause_text": {
+                "type": "string"
+              },
+              "work_order": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "what_to_check": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "why_it_matters": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "title",
+                  "what_to_check",
+                  "why_it_matters"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "group_id",
+              "cause_text",
+              "work_order"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "groups"
+      ],
+      "additionalProperties": false
+    },
+    "tools": null
+  },
+  "response": {
+    "text": "{\n  \"groups\": [\n    {\n      \"group_id\": \"BLK-B-F2-1\",\n      \"cause_text\": \"Water is flowing with no temperature difference, caused by a valve stuck open or a failed actuator.\",\n      \"work_order\": {\n        \"title\": \"Block B valve stuck open\",\n        \"what_to_check\": [\n          \"Check the valve actuator on site.\",\n          \"Verify if the valve is stuck open.\"\n        ],\n        \"why_it_matters\": \"There is no effect on the bill. The waste is pump and chiller energy at the plant, which is not billed to the unit.\"\n      }\n    },\n    {\n      \"group_id\": \"BLK-C-T3-1\",\n      \"cause_text\": \"Supply water is too warm while water flows, which is likely caused by a supply temperature sensor reading too warm, though a local pipework problem would look the same.\",\n      \"work_order\": {\n        \"title\": \"Block C supply temperature sensor\",\n        \"what_to_check\": [\n          \"Inspect the supply temperature sensor on site.\",\n          \"Check local pipework for any issues.\"\n        ],\n        \"why_it_matters\": \"The bill follows the cooling actually delivered, so it is unaffected. The flat is getting 29 percent less cooling than usual: a service problem, not a billing one.\"\n      }\n    },\n    {\n      \"group_id\": \"BLK-D-F2-1\",\n      \"cause_text\": \"Water is flowing with no temperature difference, caused by a valve stuck open or a failed actuator.\",\n      \"work_order\": {\n        \"title\": \"Block D valve stuck open\",\n        \"what_to_check\": [\n          \"Check the valve actuator on site.\",\n          \"Verify if the valve is stuck open.\"\n        ],\n        \"why_it_matters\": \"There is no effect on the bill. The waste is pump and chiller energy at the plant, which is not billed to the unit.\"\n      }\n    },\n    {\n      \"group_id\": \"BLK-E-F2-1\",\n      \"cause_text\": \"Water is flowing with no temperature difference, caused by a valve stuck open or a failed actuator.\",\n      \"work_order\": {\n        \"title\": \"Block E valve stuck open\",\n        \"what_to_check\": [\n          \"Check the valve actuator on site.\",\n          \"Verify if the valve is stuck open.\"\n        ],\n        \"why_it_matters\": \"There is no effect on the bill. The waste is pump and chiller energy at the plant, which is not billed to the unit.\"\n      }\n    }\n  ]\n}",
+    "toolCalls": [],
+    "textThoughtSignature": "EqQBCqEBAVjVB3tODHkGvBx0PWfRtX7euIEciOGc1iFfBE99SjhGC4uOT616qMvI6OSORyjCOw1o/O+v86m/eaTv1vqT4xTr2utZBRv1WRjf7WxjJ8hE1zbuMOrAkFKv9f9DChasoe0S9x9ltPxc+b26K9liM6y5eRpq1VX9wtvhOE5R2F1NuRyjws0x7kiB45/GosArpJB5PzkwiysJQnJsAbKDsm8=",
+    "usage": {
+      "prompt": 3063,
+      "output": 615,
+      "total": 3678
+    }
+  }
+}

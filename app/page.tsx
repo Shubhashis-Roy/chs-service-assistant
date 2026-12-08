@@ -12,6 +12,12 @@ const pages = [
     title: "Dispatcher",
     blurb: "The human step: review a ticket, then confirm a visit time or reject it.",
   },
+  {
+    href: "/review",
+    title: "Morning triage review",
+    blurb:
+      "Part B: last night's billing flags, grouped into ranked jobs. Approve, edit or reject each draft work order. Nothing is sent.",
+  },
 ];
 
 export default function Home() {
@@ -38,15 +44,6 @@ export default function Home() {
             </Link>
           </li>
         ))}
-        {/* <li>
-          <span
-            aria-disabled="true"
-            className="block cursor-not-allowed rounded-lg border border-dashed border-neutral-300 bg-neutral-50 p-4 text-neutral-400"
-          >
-            <span className="font-medium">Morning triage (Part B)</span>
-            <span className="block text-sm">Coming next.</span>
-          </span>
-        </li> */}
       </ul>
     </main>
   );

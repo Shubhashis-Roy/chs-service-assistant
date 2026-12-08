@@ -1,0 +1,40 @@
+{
+  "recordedAt": "2026-12-08T14:11:01.012Z",
+  "step": "triage",
+  "key": "da566b761f60d3349aef081fd9a22371",
+  "request": {
+    "step": "triage",
+    "promptVersion": "42e16cbe6e70",
+    "system": "You write the morning work orders for a district cooling company in Dubai.\n\nReaders are the site team, the developer who runs the reading pipeline, the plant operator and\nthe billing team. Write plain, direct English. Short sentences. No marketing words, no jargon,\nno exclamation marks. British spelling.\n\nYou are given FACTS about each job. The facts were worked out by a program from last night's\nmeter files. They are the only thing you know.\n\nRules you must follow:\n1. Use only the facts given for that job. Never mention a meter, unit, floor, building, gateway\n   or rule code that is not in that job's facts.\n2. Never invent, change, round or add up a number. If a figure is not in the facts, do not\n   write a figure.\n3. Do not change the cause. Say the same cause the facts give, in your own plain words.\n4. Do not raise the confidence. If confidence is cannot_tell, your text must say plainly that\n   we cannot tell from this data which cause it is, and must not promise one.\n5. Do not write the owner, the urgency, the confidence, the money fields or a list of meter\n   ids as output fields. The program fills those in around your text.\n6. what_to_check is what a person does on site or at a desk, in order, one action per line.\n   Keep each line under about 20 words.\n7. Nothing you write is sent to anybody. A person reads and approves every work order first.",
+    "turns": [
+      {
+        "role": "user",
+        "text": "Write one short paragraph (3 to 5 sentences) for the top of this morning's triage summary.\n\nSay what last night's flags add up to and what the day should start with. Use only the\nfigures below. Keep the three money directions apart: money we cannot bill yet, money we\nare not billing, and money residents may be owed back are three different things and must\nnever be added together. Do not list meter ids.\n\nFACTS:\n{\n  \"night\": \"2026-11-26\",\n  \"flag_rows\": 113,\n  \"meters\": 93,\n  \"jobs\": 34,\n  \"no_action_flags\": 3,\n  \"currency\": \"AED\",\n  \"bill_held\": {\n    \"aed_per_night\": 1026.75,\n    \"aed_total\": 10133.95,\n    \"jobs\": 16,\n    \"meters\": 45\n  },\n  \"bill_too_low\": {\n    \"aed_per_night\": 293.9,\n    \"aed_total\": 2030.05,\n    \"jobs\": 5,\n    \"meters\": 7\n  },\n  \"bill_too_high\": {\n    \"aed_per_night\": 417.95,\n    \"aed_total\": 1622.75,\n    \"jobs\": 5,\n    \"meters\": 5\n  },\n  \"no_bill_effect_jobs\": 8,\n  \"aed_if_billed_unchecked\": -13140.55,\n  \"jobs_due_today\": 8,\n  \"top_jobs\": [\n    {\n      \"group_id\": \"BLK-C-E1-1\",\n      \"building_name\": \"Block C\",\n      \"rule\": \"E1\",\n      \"meter_count\": 4,\n      \"urgency\": \"today\"\n    },\n    {\n      \"group_id\": \"BLK-A-E3-2\",\n      \"building_name\": \"Block A\",\n      \"rule\": \"E3\",\n      \"meter_count\": 1,\n      \"urgency\": \"this_week\"\n    },\n    {\n      \"group_id\": \"BLK-E-E4-1\",\n      \"building_name\": \"Block E\",\n      \"rule\": \"E4\",\n      \"meter_count\": 1,\n      \"urgency\": \"this_week\"\n    },\n    {\n      \"group_id\": \"BLK-B-T2-1\",\n      \"building_name\": \"Block B\",\n      \"rule\": \"T2\",\n      \"meter_count\": 9,\n      \"urgency\": \"today\"\n    },\n    {\n      \"group_id\": \"BLK-E-U2-1\",\n      \"building_name\": \"Block E\",\n      \"rule\": \"U2\",\n      \"meter_count\": 12,\n      \"urgency\": \"today\"\n    }\n  ],\n  \"buildings\": [\n    \"Block C\",\n    \"Block A\",\n    \"Block E\",\n    \"Block B\",\n    \"Block D\"\n  ]\n}",
+        "files": []
+      }
+    ],
+    "responseSchema": {
+      "type": "object",
+      "properties": {
+        "summary_paragraph": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "summary_paragraph"
+      ],
+      "additionalProperties": false
+    },
+    "tools": null
+  },
+  "response": {
+    "text": "{\"summary_paragraph\": \"Last night produced one hundred thirteen flag rows across ninety-three meters, resulting in thirty-four jobs. We are holding ten thousand one hundred thirty-three point nine five AED in bills, leaving two thousand thirty point zero five AED unbilled and one thousand six hundred twenty-two point seven five AED potentially owed back to residents. The day should start with eight jobs due today.\"}",
+    "toolCalls": [],
+    "textThoughtSignature": "EqQBCqEBAVjVB3v3Z7bSu8LJPbwBnmzlGgAn04+VYztw249FDj8nu3+Byk7attTkXK/krpDd43FgCCuTk/ZlIoH3pdUljAeiAcmQeps4GpwNm6bdPemj+OKJ9J9tnkj+KFBLl2RAn/7ng8iuqcwmkql5YUSiRDnv5U0KUu9Mb0Z6i1pEo/46HMA1iTi/g8InMAskD9wOOAW9xTWtX4bBCy+QM9TPXEE=",
+    "usage": {
+      "prompt": 1110,
+      "output": 83,
+      "total": 1193
+    }
+  }
+}

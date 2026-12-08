@@ -1,3 +1,4 @@
+import { round2 } from "./money.ts";
 import { ruleInfo } from "./rules.ts";
 import type { TriageGroup, TriageReport } from "./types.ts";
 
@@ -10,7 +11,17 @@ import type { TriageGroup, TriageReport } from "./types.ts";
  * rule table chose. The packet is also what the checker in textCheck.ts
  * measures the model's prose against - an identifier or a number that is not
  * in here did not come from the data, whatever it looks like.
+ *
+ * Every figure is rounded the way the report rounds it. A packet carrying
+ * 1622.749999999994 invites the model to copy the first two decimals and write
+ * 1622.74, which then disagrees with the 1622.75 in the table underneath it.
+ * The model should see exactly the figure a person will read.
  */
+
+/** null stays null: "no figure" is not the same answer as "zero". */
+function money(value: number | null): number | null {
+  return value === null ? null : round2(value);
+}
 
 export interface MeterFact {
   meter_id: string;
@@ -93,8 +104,9 @@ export function groupFacts(group: TriageGroup, report: TriageReport): GroupFacts
       nights_in_a_row: item.nightsInARow,
       first_flagged_night: item.firstFlaggedNight,
       gap_nights: item.gapNights,
-      increment_kwh: item.incrementKwh,
-      increment_per_night: item.incrementPerNight,
+      // kWh, not money, but the same float noise and the same truncation risk.
+      increment_kwh: money(item.incrementKwh),
+      increment_per_night: money(item.incrementPerNight),
       days_since_install: item.daysSinceInstall,
       recently_installed: item.recentlyInstalled,
       also_flagged: item.alsoFlagged.map((other) => `${other.rule}: ${other.message}`),
@@ -123,9 +135,9 @@ export function groupFacts(group: TriageGroup, report: TriageReport): GroupFacts
     urgency_reason: group.urgencyReason,
     currency: report.tariff.currency,
     bill_direction: group.money.direction,
-    aed_per_night: group.money.aedPerNight,
-    aed_total: group.money.aedTotal,
-    aed_if_billed_unchecked: group.money.aedIfBilledUnchecked,
+    aed_per_night: round2(group.money.aedPerNight),
+    aed_total: round2(group.money.aedTotal),
+    aed_if_billed_unchecked: money(group.money.aedIfBilledUnchecked),
     how_the_money_was_worked_out: group.money.basis,
     notes: group.notes,
   };
@@ -134,8 +146,8 @@ export function groupFacts(group: TriageGroup, report: TriageReport): GroupFacts
 export function nightFacts(report: TriageReport): NightFacts {
   const totals = report.totals;
   const bucket = (key: "held" | "too_low" | "too_high") => ({
-    aed_per_night: totals.byDirection[key].aedPerNight,
-    aed_total: totals.byDirection[key].aedTotal,
+    aed_per_night: round2(totals.byDirection[key].aedPerNight),
+    aed_total: round2(totals.byDirection[key].aedTotal),
     jobs: totals.byDirection[key].groups,
     meters: totals.byDirection[key].meters,
   });
@@ -151,7 +163,7 @@ export function nightFacts(report: TriageReport): NightFacts {
     bill_too_low: bucket("too_low"),
     bill_too_high: bucket("too_high"),
     no_bill_effect_jobs: totals.noBillEffectGroups,
-    aed_if_billed_unchecked: totals.aedIfBilledUnchecked,
+    aed_if_billed_unchecked: money(totals.aedIfBilledUnchecked),
     jobs_due_today: report.groups.filter((group) => group.urgency === "today").length,
     top_jobs: report.groups.slice(0, TOP_JOBS_IN_PACKET).map((group) => ({
       group_id: group.id,

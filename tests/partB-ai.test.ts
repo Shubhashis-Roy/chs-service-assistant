@@ -6,13 +6,14 @@ import { describe, expect, it } from "vitest";
 
 import { addAiText } from "../src/core/partB/aiText.ts";
 import { renderSummary } from "../src/core/partB/report.ts";
+import { workOrderText } from "../src/core/partB/review.ts";
 import { runTriage } from "../src/core/partB/triage.ts";
-import type { TriageReport } from "../src/core/partB/types.ts";
+import type { TriageGroup, TriageReport } from "../src/core/partB/types.ts";
 import { createLlmClient, type LlmClient } from "../src/core/shared/llm.ts";
 import { createNullLogger } from "../src/core/shared/logger.ts";
 import type { LlmProvider, ProviderRequest, ProviderResult } from "../src/core/shared/provider.ts";
 import { testConfig } from "./helpers/fakes.ts";
-import { writeNight } from "./helpers/partB.ts";
+import { twoJobNight } from "./helpers/partB.ts";
 
 /**
  * Step 2: the AI writing pass, with the model mocked.
@@ -25,39 +26,8 @@ import { writeNight } from "./helpers/partB.ts";
 
 const NIGHT = "2026-11-26";
 
-/** Two jobs in one building: one the code is sure about, one it is not. */
-function night(): string {
-  return writeNight({
-    night: NIGHT,
-    meters: [
-      { meterId: "MTR-A0101", buildingId: "BLK-A", unit: "A-101", floor: 1, gatewayId: "GW-A1", installed: "2024-01-01", typicalKwhPerNight: 30 },
-      { meterId: "MTR-A0202", buildingId: "BLK-A", unit: "A-202", floor: 2, gatewayId: "GW-A2", installed: "2024-01-01", typicalKwhPerNight: 40 },
-    ],
-    flags: [
-      {
-        flagId: "F0001", meterId: "MTR-A0101", buildingId: "BLK-A", unit: "A-101", floor: 1,
-        rule: "T1", severity: "High", message: "Supply temperature out of range.",
-        nightsInARow: 2, firstFlaggedNight: "2026-11-25", supplyC: 120, returnC: 10, coolingKwh: 1000,
-      },
-      {
-        flagId: "F0002", meterId: "MTR-A0202", buildingId: "BLK-A", unit: "A-202", floor: 2,
-        rule: "R1", severity: "High", message: "Running total went backwards.",
-        nightsInARow: 1, firstFlaggedNight: NIGHT, supplyC: 8, returnC: 10, coolingKwh: 1500,
-      },
-    ],
-    readings: [
-      { meterId: "MTR-A0101", night: "2026-11-24", coolingKwh: 940, supplyC: 8, returnC: 10 },
-      { meterId: "MTR-A0101", night: "2026-11-25", coolingKwh: 970, supplyC: 120, returnC: 10 },
-      { meterId: "MTR-A0101", night: NIGHT, coolingKwh: 1000, supplyC: 120, returnC: 10 },
-      { meterId: "MTR-A0202", night: "2026-11-24", coolingKwh: 1920, supplyC: 8, returnC: 10 },
-      { meterId: "MTR-A0202", night: "2026-11-25", coolingKwh: 2000, supplyC: 8, returnC: 10 },
-      { meterId: "MTR-A0202", night: NIGHT, coolingKwh: 1500, supplyC: 8, returnC: 10 },
-    ],
-  });
-}
-
 function report(): TriageReport {
-  return runTriage({ dir: night(), logger: createNullLogger(), now: new Date("2026-11-26T04:00:00Z") });
+  return runTriage({ dir: twoJobNight(), logger: createNullLogger(), now: new Date("2026-11-26T04:00:00Z") });
 }
 
 interface Scripted extends LlmProvider {
@@ -87,9 +57,9 @@ function isSummaryCall(request: ProviderRequest): boolean {
   return "summary_paragraph" in properties;
 }
 
-function client(provider: Scripted): LlmClient {
+function client(provider: Scripted, config = testConfig()): LlmClient {
   return createLlmClient({
-    config: testConfig(),
+    config,
     provider,
     logger: createNullLogger(),
     rateLimiter: { acquire: async () => undefined },
@@ -294,6 +264,116 @@ describe("the AI writing pass", () => {
   });
 });
 
+describe("the title in the list", () => {
+  /** `Block A: T1 - temperature sensor out of range (1 meter)` and nothing else. */
+  const CODE_TITLE = /^[^:]+: [A-Z]\d - .+ \(.+\)$/;
+
+  it("is the code's for an AI group and a template group alike", async () => {
+    const built = report();
+    const [withAi, withTemplate] = built.groups as [TriageGroup, TriageGroup];
+    const before = built.groups.map((group) => group.workOrder.title);
+
+    // The model answers for one group and skips the other, so one of each
+    // ends up in the same report. Its title is in its own style.
+    const provider = scripted((request) => {
+      if (isSummaryCall(request)) return json({ summary_paragraph: `Two jobs in Block A.` });
+      const entry = goodEntry(withAi.id, withAi.confidence !== "cannot_tell");
+      entry.work_order.title = "Something is up with a meter in Block A overnight";
+      return json({ groups: [entry] });
+    });
+
+    await addAiText(built, { client: client(provider) });
+
+    expect(withAi.textSource).toBe("ai");
+    expect(withTemplate.textSource).toBe("template");
+    // Same format, and the same text as before the model was asked anything.
+    for (const group of built.groups) expect(group.workOrder.title).toMatch(CODE_TITLE);
+    expect(built.groups.map((group) => group.workOrder.title)).toEqual(before);
+
+    // The model's version is kept, and only in the report.
+    expect(withAi.ai_title_unused).toBe("Something is up with a meter in Block A overnight");
+    expect(withTemplate.ai_title_unused).toBeNull();
+    // The prose around it is the model's, which is the point of the AI pass.
+    expect(withAi.causeText).not.toBeNull();
+  });
+
+  it("does not reach summary.md or the edit box", async () => {
+    const built = report();
+    const target = built.groups[0]!;
+    const invented = "A totally different headline the model preferred";
+
+    const provider = scripted((request) => {
+      if (isSummaryCall(request)) return json({ summary_paragraph: `Two jobs in Block A.` });
+      const entry = goodEntry(target.id, target.confidence !== "cannot_tell");
+      entry.work_order.title = invented;
+      return json({ groups: [entry] });
+    });
+
+    await addAiText(built, { client: client(provider) });
+    const markdown = renderSummary(built);
+
+    expect(target.ai_title_unused).toBe(invented);
+    expect(markdown).not.toContain(invented);
+    expect(markdown).toContain(target.workOrder.title);
+    expect(workOrderText(target).startsWith(target.workOrder.title)).toBe(true);
+  });
+});
+
+describe("a batch that falls over", () => {
+  /** 503 "high demand" - the retryable one, and the one the record run hit. */
+  function busy(): Error {
+    return Object.assign(new Error("This model is currently experiencing high demand."), { status: 503 });
+  }
+
+  it("splits the batch and keeps the half that comes back", async () => {
+    const built = report();
+    expect(built.groups).toHaveLength(2);
+    const [firstGroup, secondGroup] = built.groups as [TriageGroup, TriageGroup];
+
+    // One call for the whole batch (fails), then one per half: the first half
+    // is still unavailable, the second half answers.
+    const provider = scripted((request) => {
+      if (isSummaryCall(request)) return json({ summary_paragraph: `Two jobs in Block A.` });
+      const first = request.turns[0];
+      const asked = first !== undefined && "text" in first ? (first.text ?? "") : "";
+      if (asked.includes(firstGroup.id)) return busy();
+      return json({ groups: [goodEntry(secondGroup.id, secondGroup.confidence !== "cannot_tell")] });
+    });
+
+    const stats = await addAiText(built, {
+      // No retries inside the client, so the call counts here are the splits.
+      client: client(provider, testConfig({ maxRetries: 0 })),
+      batchSize: 2,
+    });
+
+    expect(secondGroup.textSource).toBe("ai");
+    expect(firstGroup.textSource).toBe("template");
+    expect(stats.groupsAi).toBe(1);
+    // Whole batch, first half, second half, summary.
+    expect(stats.calls).toBe(4);
+    expect(firstGroup.textNotes.join(" ")).toContain("the model call failed");
+  });
+
+  it("does not split for a failure that splitting cannot fix", async () => {
+    const built = report();
+    const provider = scripted(() =>
+      Object.assign(new Error("Quota exceeded for metric: GenerateRequestsPerDayPerProject"), {
+        status: 429,
+      }),
+    );
+
+    const stats = await addAiText(built, {
+      client: client(provider, testConfig({ maxRetries: 0 })),
+      batchSize: 2,
+    });
+
+    expect(stats.groupsAi).toBe(0);
+    // One batch call and the summary call. A daily quota does not clear by
+    // asking again with half the groups.
+    expect(stats.calls).toBe(2);
+  });
+});
+
 describe("the summary a person reads", () => {
   it("uses the AI text where it passed the check and the template where it did not", async () => {
     const built = report();
@@ -313,7 +393,7 @@ describe("the summary a person reads", () => {
 
     expect(markdown).toContain(paragraph);
     expect(markdown).toContain("written by the model, checked against this job's facts");
-    expect(markdown).toContain("The model's draft was not used");
+    expect(markdown).toContain("AI wording unavailable");
     // A figure the model invented never appears in what a person reads, not
     // even inside the note explaining why its draft was thrown away.
     expect(markdown).not.toContain("9,999.99");
@@ -322,7 +402,7 @@ describe("the summary a person reads", () => {
 
 describe("--no-ai", () => {
   it("runs the whole triage with no model and no API key", () => {
-    const dir = night();
+    const dir = twoJobNight();
     const out = fs.mkdtempSync(path.join(os.tmpdir(), "chs-partb-out-"));
 
     const stdout = execFileSync(

@@ -4,6 +4,7 @@ import path from "node:path";
 import { round2 } from "./money.ts";
 import { OWNER_LABELS, ruleInfo } from "./rules.ts";
 import type { BillDirection, TriageGroup, TriageReport, Urgency } from "./types.ts";
+import { textSourceNote, textSummaryLine, urgencyLine } from "./wording.ts";
 
 /** What each direction means to the business, spelled out once. */
 const DIRECTION_HEADLINES: { direction: BillDirection; label: string }[] = [
@@ -57,29 +58,17 @@ export function renderGroupRow(group: TriageGroup, currency: string): string {
   ].join(" | ");
 }
 
-/** The first few fallback reasons; the rest are in triage.json and the run log. */
-const MAX_FALLBACK_NOTES = 3;
-
-function summarise(notes: string[]): string {
-  const shown = notes.slice(0, MAX_FALLBACK_NOTES).join(" ");
-  const rest = notes.length - MAX_FALLBACK_NOTES;
-  return rest > 0 ? `${shown} (and ${rest} more, in triage.json)` : shown;
-}
-
-/** One line a reader can trust: who wrote the prose, and what it was checked against. */
+/**
+ * One line a reader can trust: who wrote the prose, and what it was checked
+ * against. The reasons behind a fallback are deliberately not here - they
+ * quote providers and exception names, and a reviewer can act on none of it.
+ * They stay in triage.json (`text.notes`) and in the run log.
+ */
 export function textSourceLine(report: TriageReport): string {
   const { text } = report;
-  if (!text.enabled) {
-    return `every work order below is the template written in code (the AI pass was off).`;
-  }
-  const paragraph = text.summarySource === "ai" ? "the paragraph above" : "no paragraph";
-  return (
-    `${text.groupsAi} of ${text.groupsAi + text.groupsTemplate} work orders written by the model ` +
-    `and ${paragraph}; ${text.groupsTemplate} fell back to the template. ` +
-    `Every figure is still the code's. Prompt ${text.promptVersion ?? "unknown"}` +
-    `${text.model === null ? "" : `, model ${text.model}`}.` +
-    `${text.notes.length > 0 ? ` Fallbacks: ${summarise(text.notes)}` : ""}`
-  );
+  const model = text.enabled && text.model !== null ? ` Model ${text.model}.` : "";
+  const version = text.enabled && text.promptVersion !== null ? ` Prompt ${text.promptVersion}.` : "";
+  return `${textSummaryLine(text)}${version}${model}`;
 }
 
 export function renderSummary(report: TriageReport): string {
@@ -163,7 +152,7 @@ export function renderSummary(report: TriageReport): string {
     lines.push(`### ${group.rank}. ${order.title}`);
     lines.push("");
     lines.push(`- **Owner:** ${OWNER_LABELS[order.owner]}`);
-    lines.push(`- **Urgency:** ${URGENCY_LABELS[order.urgency]} _(${group.urgencyReason})_`);
+    lines.push(`- **Urgency:** ${urgencyLine(group, currency)}`);
     lines.push(`- **Where:** ${order.where}`);
     lines.push(`- **What has gone wrong:** ${group.causeText ?? group.cause}`);
     lines.push(`- **Rule:** ${group.rule} - ${ruleInfo(group.rule).plain} (${group.severity})`);
@@ -181,15 +170,15 @@ export function renderSummary(report: TriageReport): string {
     lines.push(`- **What to check:**`);
     for (const check of order.whatToCheck) lines.push(`  - ${check}`);
     lines.push(`- **Status:** ${order.status} - awaiting human review`);
-    // The rejected draft itself is never quoted here: a figure the model made
-    // up would read like a real one sitting under a work order. It is kept in
-    // triage.json and the run log, where it is evidence rather than a number.
+    // Never the rejected draft, never the provider's error: a figure the model
+    // made up would read like a real one sitting under a work order, and an
+    // exception name is not something a site engineer can do anything with.
+    // Both are kept in triage.json and the run log.
+    const note = textSourceNote(group, report.text);
     lines.push(
       order.textSource === "ai"
-        ? `- **Text:** written by the model, checked against this job's facts.` +
-          `${group.textNotes.length > 0 ? ` _(${group.textNotes.join(" ")})_` : ""}`
-        : `- **Text:** template.` +
-          `${group.textNotes.length > 0 ? ` _The model's draft was not used; the fact check is in triage.json._` : ""}`,
+        ? `- **Text:** written by the model, checked against this job's facts.`
+        : `- **Text:** standard wording.${note === null ? "" : ` _${note}_`}`,
     );
     lines.push("");
   }

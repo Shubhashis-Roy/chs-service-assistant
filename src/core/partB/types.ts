@@ -241,7 +241,11 @@ export interface TriageGroup {
   confidenceReason: string;
   owner: Owner;
   urgency: Urgency;
+  /** The scoring behind the urgency, kept for the audit trail. Not shown to a
+   *  reviewer: see wording.ts for the sentence they read instead. */
   urgencyReason: string;
+  /** Longest unbroken run of flagged nights in the group. 1 means tonight. */
+  nightsRunning: number;
   money: GroupMoney;
   /** Context that does not change the bill, e.g. the cooling shortfall on T3. */
   notes: string[];
@@ -253,6 +257,16 @@ export interface TriageGroup {
   causeText: string | null;
   /** Where the prose came from. The figures are code's either way. */
   textSource: "template" | "ai";
+  /**
+   * The title the model wrote, kept and not used.
+   *
+   * A list is scanned, not read: every row has to say building, rule and size
+   * in the same order, or a reviewer has to parse each line to compare two.
+   * The model writes a better sentence and a worse column, so the title stays
+   * the one code builds, for an AI group exactly as for a template one. This
+   * field is here so the model's version is still in the record.
+   */
+  ai_title_unused: string | null;
   /** Why a draft was rejected, or that a correction was accepted. */
   textNotes: string[];
   workOrder: WorkOrder;

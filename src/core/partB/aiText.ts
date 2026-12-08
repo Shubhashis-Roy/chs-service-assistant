@@ -1,3 +1,4 @@
+import { LLMUnavailableError } from "../shared/errors.ts";
 import type { LlmClient } from "../shared/llm.ts";
 import type { ChatTurn } from "../shared/provider.ts";
 import { groupFacts, nightFacts } from "./facts.ts";
@@ -31,6 +32,9 @@ import type { TextStats, TriageGroup, TriageReport } from "./types.ts";
 /** Enough context per call to be worth the round trip, small enough to stay reliable. */
 export const BATCH_SIZE = 15;
 
+/** A batch either got as far as an answer, or the call itself fell over. */
+type BatchOutcome = { ok: true } | { ok: false; error: unknown };
+
 interface AiWorkOrder {
   title: string;
   what_to_check: string[];
@@ -54,14 +58,26 @@ export interface AiTextOptions {
   model?: string;
 }
 
+/** Two halves, the larger one first when the count is odd. */
+function halve<T>(items: T[]): [T[], T[]] {
+  const cut = Math.ceil(items.length / 2);
+  return [items.slice(0, cut), items.slice(cut)];
+}
+
 function chunk<T>(items: T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
   return out;
 }
 
+/**
+ * The strings that will actually be shown, and so the strings the fact check
+ * has to pass judgement on. The title is not among them: it is kept for the
+ * record and never displayed, and failing a whole entry over a sentence nobody
+ * will read would cost good text for nothing.
+ */
 function textsOf(entry: AiGroupText): string[] {
-  return [entry.cause_text, entry.work_order.title, entry.work_order.why_it_matters, ...entry.work_order.what_to_check];
+  return [entry.cause_text, entry.work_order.why_it_matters, ...entry.work_order.what_to_check];
 }
 
 /** The same outage repeated over every batch is one fact, not ten. */
@@ -77,7 +93,9 @@ function describe(error: unknown): string {
 function applyText(group: TriageGroup, entry: AiGroupText): void {
   group.causeText = entry.cause_text.trim();
   group.textSource = "ai";
-  group.workOrder.title = entry.work_order.title.trim();
+  // The title stays the one code built, so every row in the list reads the
+  // same way whoever wrote the words underneath it. See ai_title_unused.
+  group.ai_title_unused = entry.work_order.title.trim();
   group.workOrder.whatToCheck = entry.work_order.what_to_check.map((line) => line.trim()).filter((line) => line !== "");
   group.workOrder.whyItMatters = entry.work_order.why_it_matters.trim();
   group.workOrder.textSource = "ai";
@@ -133,7 +151,8 @@ export async function addAiText(report: TriageReport, options: AiTextOptions): P
     notes: [],
   };
 
-  for (const batch of chunk(report.groups, batchSize)) {
+  /** One batch: the call, the fact checks, and at most one correction. */
+  async function writeBatch(batch: TriageGroup[]): Promise<BatchOutcome> {
     const packets = batch.map((group) => groupFacts(group, report));
     const turns: ChatTurn[] = [{ role: "user", text: triagePrompt(packets) }];
 
@@ -148,13 +167,9 @@ export async function addAiText(report: TriageReport, options: AiTextOptions): P
         schema: TRIAGE_BATCH_SCHEMA,
       });
     } catch (error) {
-      addNote(stats, `The model call failed (${describe(error)}); those jobs kept the template.`);
-      logger.log("ai_text_failed", {
-        groups: batch.map((group) => group.id),
-        error: describe(error),
-      });
-      for (const group of batch) group.textNotes.push(`Template text: the model call failed (${describe(error)}).`);
-      continue;
+      // The caller decides what to do about it: a batch that fell over because
+      // the service was busy is worth splitting, one with a bad request is not.
+      return { ok: false, error };
     }
 
     const byId = new Map(answer.groups.map((entry) => [entry.group_id, entry]));
@@ -177,7 +192,7 @@ export async function addAiText(report: TriageReport, options: AiTextOptions): P
       }
     }
 
-    if (rejected.length === 0) continue;
+    if (rejected.length === 0) return { ok: true };
 
     // One correction attempt, with the exact problems. If the model cannot fix
     // its own text when told what is wrong with it, we stop asking.
@@ -206,7 +221,7 @@ export async function addAiText(report: TriageReport, options: AiTextOptions): P
         group.textNotes.push(`Template text: ${problems.join(" ")} The correction attempt failed.`);
       }
       addNote(stats, `A correction attempt failed (${describe(error)}).`);
-      continue;
+      return { ok: true };
     }
 
     const retryById = new Map(retry.groups.map((entry) => [entry.group_id, entry]));
@@ -225,6 +240,45 @@ export async function addAiText(report: TriageReport, options: AiTextOptions): P
         addNote(stats, `${group.id} kept the template: its text did not match that job's facts.`);
         logger.log("ai_text_fallback", { group: group.id, problems });
       }
+    }
+
+    return { ok: true };
+  }
+
+  /** The end of the line for a batch: Step 1's templates, and a note saying why. */
+  function keepTemplates(batch: TriageGroup[], error: unknown): void {
+    addNote(stats, `The model call failed (${describe(error)}); those jobs kept the template.`);
+    logger.log("ai_text_failed", { groups: batch.map((group) => group.id), error: describe(error) });
+    for (const group of batch) {
+      group.textNotes.push(`Template text: the model call failed (${describe(error)}).`);
+    }
+  }
+
+  for (const batch of chunk(report.groups, batchSize)) {
+    const outcome = await writeBatch(batch);
+    if (outcome.ok) continue;
+
+    // A 503 "high demand" is about the service, not about what we asked for, so
+    // the same groups in two smaller calls are worth one more try: a batch is
+    // all-or-nothing, and losing fifteen work orders to one spike is the single
+    // most expensive thing that can go wrong in this run. Anything that is not
+    // transient - a bad request, an exhausted daily quota - is not worth
+    // repeating, and goes straight to the templates.
+    if (!(outcome.error instanceof LLMUnavailableError) || batch.length < 2) {
+      keepTemplates(batch, outcome.error);
+      continue;
+    }
+
+    const halves = halve(batch);
+    logger.log("ai_text_split", {
+      groups: batch.map((group) => group.id),
+      halves: halves.map((half) => half.length),
+      reason: describe(outcome.error),
+    });
+
+    for (const half of halves) {
+      const retried = await writeBatch(half);
+      if (!retried.ok) keepTemplates(half, retried.error);
     }
   }
 

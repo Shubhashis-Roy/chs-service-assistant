@@ -17,7 +17,12 @@ import type { Confidence } from "./types.ts";
  * true to the facts.
  */
 
-/** Codes like MTR-A0404, BLK-A, GW-E3, A-1209, BLK-A-R1-1. */
+/**
+ * The shape of a code: MTR-A0404, BLK-A, GW-E3, A-1209, BLK-A-R1-1. Shape
+ * alone is not enough to call something an identifier, because an ordinary
+ * hyphenated word in capitals has the same shape - "no-action" and "catch-up"
+ * were both being reported as invented meter ids. See looksLikeIdentifier.
+ */
 const IDENTIFIER = /\b[A-Z]{1,5}-[A-Z0-9][A-Z0-9-]{0,14}\b/g;
 /** 7800, 7,800.50, 0.63. Signs and currency are stripped before comparing. */
 const NUMBER = /\d[\d,]*(?:\.\d+)?/g;
@@ -72,8 +77,27 @@ function walk(value: unknown, onString: (text: string) => void, onNumber: (value
 
 export interface AllowedFacts {
   identifiers: Set<string>;
+  /** The part before the first hyphen of each identifier: BLK, MTR, GW, A. */
+  prefixes: Set<string>;
   numbers: number[];
   rules: Set<string>;
+}
+
+function prefixOf(token: string): string {
+  const hyphen = token.indexOf("-");
+  return hyphen === -1 ? token : token.slice(0, hyphen);
+}
+
+/**
+ * Is this token a code, or just an English word with a hyphen in it?
+ *
+ * A digit settles it: no word has one, and every invented meter id has. With
+ * no digit we go by the prefix: the packet's own identifiers say what a code
+ * looks like in this data, so BLK-Z is checked (and rejected) because BLK- is
+ * a prefix this night uses, while NO-ACTION and RE-COMMISSION are left alone.
+ */
+export function looksLikeIdentifier(token: string, prefixes: Set<string>): boolean {
+  return /\d/.test(token) || prefixes.has(prefixOf(token));
 }
 
 /**
@@ -83,12 +107,18 @@ export interface AllowedFacts {
  */
 export function allowedFrom(packet: unknown): AllowedFacts {
   const identifiers = new Set<string>();
+  const prefixes = new Set<string>();
   const numbers: number[] = [];
   const rules = new Set<string>();
 
   const takeString = (text: string): void => {
+    // Matched in the original case, so capitals do the work: the packet writes
+    // BLK-A as a code and "catch-up" as a word, and only the first is a prefix.
+    for (const match of text.matchAll(IDENTIFIER)) {
+      identifiers.add(match[0]);
+      prefixes.add(prefixOf(match[0]));
+    }
     const upper = text.toUpperCase();
-    for (const match of upper.matchAll(IDENTIFIER)) identifiers.add(match[0]);
     for (const rule of RULE_IDS) {
       if (new RegExp(`\\b${rule}\\b`).test(upper)) rules.add(rule);
     }
@@ -100,7 +130,7 @@ export function allowedFrom(packet: unknown): AllowedFacts {
   };
 
   walk(packet, takeString, (value) => numbers.push(value));
-  return { identifiers, numbers: numbers.map((value) => Math.abs(value)), rules };
+  return { identifiers, prefixes, numbers: numbers.map((value) => Math.abs(value)), rules };
 }
 
 /**
@@ -135,6 +165,7 @@ export function checkText(texts: string[], facts: TextCheckFacts): TextCheckResu
   const upper = joined.toUpperCase();
 
   for (const match of upper.matchAll(IDENTIFIER)) {
+    if (!looksLikeIdentifier(match[0], allowed.prefixes)) continue;
     if (!allowed.identifiers.has(match[0])) {
       add(`"${match[0]}" is not in the facts for this group. Only use identifiers from the facts.`);
     }

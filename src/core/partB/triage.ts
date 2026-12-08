@@ -188,10 +188,12 @@ export function runTriage(options: TriageOptions): TriageReport {
       owner: assessment.owner,
       urgency: assessment.urgency,
       urgencyReason: assessment.urgencyReason,
+      nightsRunning: members.reduce((longest, m) => Math.max(longest, m.nightsInARow), 0),
       money: groupMoney,
       notes: assessment.notes,
       causeText: null,
       textSource: "template",
+      ai_title_unused: null,
       textNotes: [],
       workOrder: draftWorkOrder({
         buildingName: component.buildingName,
