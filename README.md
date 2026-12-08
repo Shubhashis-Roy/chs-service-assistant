@@ -110,8 +110,8 @@ npm run dev     # http://localhost:3000
   customer's data. The page polls every three seconds, so a confirmation sent
   from the dispatcher page appears in the chat without a reload.
 - **`/dispatcher`** is the human review step. The queue is sorted worst first
-  (escalated, then P1 to P4, then oldest), with escalated and safety rows
-  highlighted. Opening a ticket shows the summary, symptoms, error codes,
+  (escalated, then P1 to P4, then newest of equals), with escalated and safety
+  rows highlighted. Opening a ticket shows the summary, symptoms, error codes,
   machine and how it was matched, what is still missing, the customer's
   requested time **verbatim** (requested, not agreed), the contract level
   marked dispatcher-only, attachments with their transcripts, the original
@@ -200,6 +200,21 @@ Decisions the brief left open, made here and enforced in code:
 - **"New conversation" starts a new case, it does not erase one.** The old
   case file, its outbox entries and its ticket all stay: the dispatcher may
   already be working on that ticket. (`src/core/partA/conversations.ts`.)
+- **The machine is code's to decide, not the model's.** The conversation
+  model only reports where a serial came from; `decideMatch` in
+  `src/core/partA/tools.ts` checks that claim against the case. "Confirmed by
+  the customer" needs the serial in the customer's own words, or an answer to
+  a choice we recorded having offered them; "matched from photo" needs a
+  nameplate read on this case. Two machines that both fit what they described
+  leave the machine unknown, the case in `needs_info`, and the reply asking
+  which one - by type and location, never by serial.
+- **An unverified sender is asked for different things.** Their machine can
+  never be matched to the register - that is the policy, not a gap - so
+  requiring a serial would be a loop with no exit. They are asked for a name,
+  company, site, the fault, and a description of the machine (type and
+  location); the ticket can then complete as `pending_dispatcher_review` with
+  `customer_verified: false`, and the dispatcher still has to call them back
+  before any visit is booked.
 - **A reply must ask for what is still missing.** "What is missing" is
   computed by code, shown to the model, and checked after it answers.
 

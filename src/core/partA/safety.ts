@@ -123,6 +123,24 @@ export function mentionsSafetyRisk(texts: string[]): string | null {
 }
 
 /**
+ * What this case's safety picture is, as one comparable string.
+ *
+ * Only a change here means a NEW safety symptom, and only that earns the
+ * emergency number a second time. The scan runs over everything said so far,
+ * so a risk mentioned on turn one keeps producing the same signature on turn
+ * two - which is exactly when we must not alarm the customer again.
+ */
+export function safetySignature(texts: string[], flaggedByModel: boolean): string {
+  const found = new Set<string>();
+  for (const text of texts) {
+    const hit = detectSafetyKeyword(text);
+    if (hit) found.add(hit);
+  }
+  const words = [...found].sort().join(",");
+  return `${words || "none"}${flaggedByModel ? "|reported" : ""}`;
+}
+
+/**
  * Rule 7: either signal is enough. Urgency is forced to P1 even if the model
  * suggested something milder, and the reason records which signal fired.
  */
@@ -146,7 +164,9 @@ export function applySafetyRules(state: CaseState, texts: string[]): CaseState {
   next = applyFacts(next, { urgencySuggested: "P1" });
 
   if (keyword) {
-    next = addNote(next, `Safety keyword check fired on "${keyword}". Forced to P1.`);
+    // A fact about the customer's message, not about our machinery: the
+    // dispatcher reads this note, and how we found it is in the run log.
+    next = addNote(next, `Safety wording in the customer's message ("${keyword}") - raised to P1.`);
   }
   return next;
 }

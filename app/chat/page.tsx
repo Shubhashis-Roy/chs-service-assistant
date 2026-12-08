@@ -111,7 +111,11 @@ export default function ChatPage() {
 
   const [state, setState] = useState<ChatState | null>(null);
   const [text, setText] = useState("");
-  const [pending, setPending] = useState<PendingAttachment | null>(null);
+  // A list, not one: attaching a photo and then a voice note used to replace
+  // the photo without a word, and the customer watched half their evidence
+  // disappear. They go out as consecutive messages, which is also what the
+  // real app does - a voice note is always a message of its own.
+  const [pending, setPending] = useState<PendingAttachment[]>([]);
   const [sending, setSending] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [notices, setNotices] = useState<string[]>([]);
@@ -225,58 +229,95 @@ export default function ChatPage() {
     setFaults([]);
   }
 
+  /**
+   * Adds an attachment and puts the cursor back in the message box.
+   *
+   * Without the focus call the cursor is left on the hidden file input the
+   * picker was opened from, where Enter re-opens the file dialog instead of
+   * sending - so a customer who attached a photo and pressed Enter saw
+   * nothing happen at all.
+   */
+  function attach(item: PendingAttachment): void {
+    setPending((old) => [...old, item]);
+    setAttachOpen(false);
+    // After the state update, so the box is on screen when it takes focus.
+    requestAnimationFrame(() => composer.current?.focus());
+  }
+
   async function send(): Promise<void> {
     if (!activePhone) {
       note("Choose a sender first.");
       return;
     }
-    if (!pending && !text.trim()) {
+    if (pending.length === 0 && !text.trim()) {
       // An empty send is a real case the assistant handles, so it is allowed.
       note("Nothing to send — type a message, or attach a file.");
       return;
     }
 
-    const form = new FormData();
-    form.set("phone", activePhone);
-    if (pending) {
-      form.set("kind", pending.kind);
-      if (pending.sample) form.set("sample", pending.sample);
-      else if (pending.file) form.set("file", pending.file);
-      // Typed words travel with the file as its caption, the way one WhatsApp
-      // message carries both. Sending the file alone would silently drop them.
-      if (text.trim()) form.set("text", text);
-    } else {
+    // One request per attachment, the first carrying the typed words as its
+    // caption. Nothing a customer attached is dropped on the way.
+    const outgoing: FormData[] = [];
+    if (pending.length === 0) {
+      const form = new FormData();
+      form.set("phone", activePhone);
       form.set("kind", "text");
       form.set("text", text);
+      outgoing.push(form);
+    } else {
+      pending.forEach((attachment, index) => {
+        const form = new FormData();
+        form.set("phone", activePhone);
+        form.set("kind", attachment.kind);
+        if (attachment.sample) form.set("sample", attachment.sample);
+        else if (attachment.file) form.set("file", attachment.file);
+        // Typed words travel with the first file as its caption, the way one
+        // WhatsApp message carries both.
+        if (index === 0 && text.trim()) form.set("text", text);
+        outgoing.push(form);
+      });
     }
 
     // Put the message on screen before the request goes out. A customer who
     // sees nothing happen for several seconds assumes the send failed.
     setDraft({
       ts: new Date().toISOString(),
-      text: [pending ? `${pending.kind === "voice" ? "Voice note" : "Photo"}: ${pending.label}` : "", text]
+      text: [
+        ...pending.map(
+          (attachment) =>
+            `${attachment.kind === "voice" ? "Voice note" : "Photo"}: ${attachment.label}`,
+        ),
+        text,
+      ]
         .filter((part) => part.trim())
         .join("\n"),
     });
     // Emptied now, not when the reply lands: the form has its own copy, and a
     // composer still holding a sent message looks like the send did not take.
     setText("");
-    setPending(null);
+    setPending([]);
     if (voiceInput.current) voiceInput.current.value = "";
     if (imageInput.current) imageInput.current.value = "";
     setSending(true);
     busy.current = true;
     try {
-      const response = await fetch("/api/chat/message", { method: "POST", body: form });
-      const data = (await response.json()) as {
-        error?: string;
-        detail?: string;
-        guardrailBlocks?: Violation[];
-      };
-      // data.error is written for a customer; data.detail is for the panel.
-      if (data.detail) setFaults((old) => [...old, data.detail as string]);
-      if (data.error) note(data.error);
-      else setBlocks(data.guardrailBlocks ?? []);
+      // In order, and one at a time: the second message has to see the first
+      // one already on the case, exactly as it would arriving from a phone.
+      for (const form of outgoing) {
+        const response = await fetch("/api/chat/message", { method: "POST", body: form });
+        const data = (await response.json()) as {
+          error?: string;
+          detail?: string;
+          guardrailBlocks?: Violation[];
+        };
+        // data.error is written for a customer; data.detail is for the panel.
+        if (data.detail) setFaults((old) => [...old, data.detail as string]);
+        if (data.error) {
+          note(data.error);
+          break;
+        }
+        setBlocks(data.guardrailBlocks ?? []);
+      }
     } catch {
       note("The message could not be sent. Is the server still running?");
       setFaults((old) => [...old, "The request to /api/chat/message did not complete."]);
@@ -430,15 +471,27 @@ export default function ChatPage() {
         </div>
 
         <div className="space-y-2 bg-neutral-100 px-2 py-2">
-          {pending && (
-            <p className="flex items-center gap-2 px-1 text-[11px] text-neutral-600">
-              <span className="rounded-full bg-white px-2 py-0.5 shadow-sm">
-                {pending.kind === "voice" ? "Voice note" : "Photo"}: {pending.label}
-              </span>
-              <button type="button" className="text-neutral-500 underline" onClick={() => setPending(null)}>
-                remove
-              </button>
-            </p>
+          {pending.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 px-1 text-[11px] text-neutral-600">
+              {pending.map((attachment, index) => (
+                <span
+                  key={`${attachment.label}-${index}`}
+                  className="flex items-center gap-1.5 rounded-full bg-white px-2 py-0.5 shadow-sm"
+                >
+                  {attachment.kind === "voice" ? "Voice note" : "Photo"}: {attachment.label}
+                  <button
+                    type="button"
+                    aria-label={`Remove ${attachment.label}`}
+                    className="text-neutral-500 hover:text-neutral-800"
+                    onClick={() =>
+                      setPending((old) => old.filter((_, position) => position !== index))
+                    }
+                  >
+                    ✕
+                  </button>
+                </span>
+              ))}
+            </div>
           )}
 
           <div className="relative flex items-end gap-2">
@@ -456,7 +509,10 @@ export default function ChatPage() {
                     className="hidden"
                     onChange={(event) => {
                       const file = event.target.files?.[0];
-                      if (file) setPending({ kind: "voice", label: file.name, file });
+                      if (file) attach({ kind: "voice", label: file.name, file });
+                      // Cleared now, so picking the same file twice still
+                      // fires a change event and still attaches.
+                      event.target.value = "";
                       setAttachOpen(false);
                     }}
                   />
@@ -471,7 +527,8 @@ export default function ChatPage() {
                     className="hidden"
                     onChange={(event) => {
                       const file = event.target.files?.[0];
-                      if (file) setPending({ kind: "image", label: file.name, file });
+                      if (file) attach({ kind: "image", label: file.name, file });
+                      event.target.value = "";
                       setAttachOpen(false);
                     }}
                   />
@@ -481,15 +538,11 @@ export default function ChatPage() {
                   Sample file
                   <select
                     className="mt-1 w-full rounded border border-neutral-300 px-1 py-1 text-sm text-neutral-900"
-                    value={pending?.sample ?? ""}
+                    value=""
                     onChange={(event) => {
                       const chosen = samples.find((sample) => sample.file === event.target.value);
-                      setPending(
-                        chosen
-                          ? { kind: chosen.kind, label: chosen.label, sample: chosen.file }
-                          : null,
-                      );
-                      if (chosen) setAttachOpen(false);
+                      if (!chosen) return;
+                      attach({ kind: chosen.kind, label: chosen.label, sample: chosen.file });
                     }}
                   >
                     <option value="">(none)</option>

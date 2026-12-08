@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { EMERGENCY_LINE } from "../src/core/shared/config.ts";
-import { normaliseDigits, scanReply, type ScanOptions } from "../src/core/partA/guardrails.ts";
+import {
+  asksForSerial,
+  countQuestions,
+  mentionsRequestedTime,
+  normaliseDigits,
+  scanReply,
+  type ScanOptions,
+} from "../src/core/partA/guardrails.ts";
 import { FALLBACK_KEYS, fallbackMessage } from "../src/core/partA/fallbacks.ts";
 import { SUPPORTED_LANGUAGES } from "../src/core/partA/language.ts";
 
@@ -120,6 +127,16 @@ describe("what must still get through", () => {
     }
   });
 
+  it("allows the fixed acknowledgement of a requested time", () => {
+    for (const language of SUPPORTED_LANGUAGES) {
+      const note = fallbackMessage("requested_time_passed_on", language);
+      expect(scanReply(note, { emergencyLine: EMERGENCY_LINE }), language).toEqual([]);
+      // The engine appends this only when the reply does not already say it,
+      // so the sentence has to be recognisable as saying it.
+      expect(mentionsRequestedTime(note), language).toBe(true);
+    }
+  });
+
   it("passes every one of our own fixed messages", () => {
     for (const language of SUPPORTED_LANGUAGES) {
       for (const key of FALLBACK_KEYS) {
@@ -135,5 +152,29 @@ describe("narrowing the scan", () => {
     const confirmation = "Your service visit for ticket CHS-0001 is confirmed for 2026-12-08 10:00-12:00.";
     expect(scanReply(confirmation, { only: ["price", "warranty"] })).toEqual([]);
     expect(codes(confirmation).length).toBeGreaterThan(0);
+  });
+});
+
+describe("what a reply must not ask an unverified sender for", () => {
+  it("spots a serial or nameplate request in each language", () => {
+    expect(asksForSerial("Could you send the serial number?")).toBe(true);
+    expect(asksForSerial("a photo of the nameplate please")).toBe(true);
+    expect(asksForSerial("ما نوع الجهاز؟ الرقم التسلسلي من فضلك")).toBe(true);
+    expect(asksForSerial("کیا آپ سیریل نمبر بھیج سکتے ہیں؟")).toBe(true);
+    expect(asksForSerial("Which unit is it, and where is it?")).toBe(false);
+  });
+
+  it("does not appear in the fixed question we send them", () => {
+    for (const language of SUPPORTED_LANGUAGES) {
+      const asked = fallbackMessage("ask_machine_description", language);
+      expect(asksForSerial(asked), language).toBe(false);
+      expect(countQuestions(asked), language).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it("counts questions in both scripts", () => {
+    expect(countQuestions("One? Two? Three?")).toBe(3);
+    expect(countQuestions("ما اسمك؟ وأي موقع؟")).toBe(2);
+    expect(countQuestions("No questions here.")).toBe(0);
   });
 });

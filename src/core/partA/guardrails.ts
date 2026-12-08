@@ -465,9 +465,171 @@ export function mentionsRequestedTime(text: string): boolean {
   return REQUESTED_TIME_PHRASES.some((phrase) => haystack.includes(phrase));
 }
 
+/**
+ * Phrases that tell the customer their request is on the system and someone
+ * will come back to them.
+ *
+ * True at the end of a conversation; a contradiction in the middle of one.
+ * "Your request has been logged, the team will contact you. Which machine is
+ * it?" tells the customer they are finished and then asks them to carry on,
+ * and the half they believe is the first one.
+ *
+ * Only claims of a completed record count. "I have passed your requested
+ * time to the dispatcher" is not one of them: that is a thing we really did.
+ */
+const LOGGED_PHRASES = [
+  // English
+  "logged",
+  "recorded your request",
+  "noted your request",
+  "registered your request",
+  "raised a ticket",
+  "created a ticket",
+  "opened a ticket",
+  // "Sent to the team" is the same promise in other words: the customer
+  // stops answering because they believe we are done with them.
+  "sent to the service team",
+  "sent to our service team",
+  "sent to the team",
+  "sent to our team",
+  "passed to the service team",
+  "passed to our service team",
+  "passed on to the service team",
+  "forwarded to the service team",
+  "forwarded to our service team",
+  "has been noted",
+  "have noted your",
+  // Arabic: "your request has been recorded" / "I have recorded your request"
+  "\u062A\u0645 \u062A\u0633\u062C\u064A\u0644",
+  "\u0633\u062C\u0644\u062A \u0637\u0644\u0628\u0643",
+  "\u0633\u062C\u0651\u0644\u062A \u0637\u0644\u0628\u0643",
+  // Arabic: "it has been sent/forwarded to the team"
+  "\u062A\u0645 \u0625\u0631\u0633\u0627\u0644",
+  "\u062A\u0645 \u062A\u062D\u0648\u064A\u0644",
+  // Hindi: "recorded"
+  "\u0926\u0930\u094D\u091C \u0915\u0930",
+  "\u0926\u0930\u094D\u091C \u0915\u0930 \u0932\u093F\u092F\u093E",
+  // Hindi: "has been sent" / "I have noted it". The perfect forms only, so
+  // "...\u092D\u0947\u091C\u0928\u0947 \u0915\u0947 \u0932\u093F\u090F" ("in order to send") in our own question is not caught.
+  "\u092D\u0947\u091C \u0926\u0940 \u0917\u0908",
+  "\u092D\u0947\u091C \u0926\u093F\u092F\u093E \u0917\u092F\u093E",
+  "\u092D\u0947\u091C \u0926\u0940 \u0939\u0948",
+  "\u0928\u094B\u091F \u0915\u0930 \u0932\u0940",
+  "\u0928\u094B\u091F \u0915\u0930 \u0932\u093F\u092F\u093E",
+  // Urdu: "recorded"
+  "\u062F\u0631\u062C \u06A9\u0631",
+  // Urdu: "has been sent" / "I have noted it"
+  "\u0628\u06BE\u06CC\u062C \u062F\u06CC \u06AF\u0626\u06CC",
+  "\u0628\u06BE\u06CC\u062C \u062F\u06CC\u0627 \u06AF\u06CC\u0627",
+  "\u0646\u0648\u0679 \u06A9\u0631 \u0644\u06CC",
+  "\u0646\u0648\u0679 \u06A9\u0631 \u0644\u06CC\u0627",
+];
+
+export function claimsRequestIsLogged(text: string): boolean {
+  const haystack = text.toLowerCase();
+  return LOGGED_PHRASES.some((phrase) => haystack.includes(phrase));
+}
+
+/**
+ * Asking for a serial or a nameplate photo. Fine for a customer we can look
+ * up; pointless for one we cannot, because their serial can never be checked
+ * against the register and asking for it only delays a ticket we were always
+ * going to settle on a phone call.
+ */
+const SERIAL_REQUEST_PHRASES = [
+  "serial number",
+  "serial no",
+  "nameplate",
+  "name plate",
+  "rating plate",
+  // Arabic
+  "\u0627\u0644\u0631\u0642\u0645 \u0627\u0644\u062A\u0633\u0644\u0633\u0644\u064A",
+  "\u0631\u0642\u0645 \u062A\u0633\u0644\u0633\u0644\u064A",
+  "\u0644\u0648\u062D\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A",
+  "\u0644\u0648\u062D\u0629 \u0628\u064A\u0627\u0646\u0627\u062A",
+  // Hindi
+  "\u0938\u0940\u0930\u093F\u092F\u0932 \u0928\u0902\u092C\u0930",
+  "\u0928\u0947\u092E\u092A\u094D\u0932\u0947\u091F",
+  // Urdu
+  "\u0633\u06CC\u0631\u06CC\u0644 \u0646\u0645\u0628\u0631",
+  "\u0646\u06CC\u0645 \u067E\u0644\u06CC\u0679",
+];
+
+export function asksForSerial(text: string): boolean {
+  const haystack = text.toLowerCase();
+  return SERIAL_REQUEST_PHRASES.some((phrase) => haystack.includes(phrase));
+}
+
+/**
+ * How many things we are putting to the customer at once. Four questions in
+ * one WhatsApp message gets one answer and three forgotten ones.
+ */
+export function countQuestions(text: string): number {
+  return (text.match(/[?\u061F]/g) ?? []).length;
+}
+
+/** The call-back an unverified sender is owed before anything is booked. */
+const CALL_BACK_PHRASES = [
+  "call you back",
+  "call back",
+  "ring you back",
+  "phone you back",
+  "\u064A\u062A\u0635\u0644 \u0628\u0643",
+  "\u0633\u064A\u062A\u0635\u0644 \u0628\u0643",
+  "\u0915\u0949\u0932 \u0915\u0930\u0947\u0917\u093E",
+  "\u0915\u0949\u0932 \u0915\u0930\u0947\u0902\u0917\u0947",
+  "\u06A9\u0627\u0644 \u06A9\u0631\u06D2 \u06AF\u0627",
+  "\u06A9\u0627\u0644 \u06A9\u0631\u06CC\u06BA \u06AF\u06D2",
+];
+
+export function promisesCallBack(text: string): boolean {
+  const haystack = text.toLowerCase();
+  return CALL_BACK_PHRASES.some((phrase) => haystack.includes(phrase));
+}
+
+/**
+ * Does this text actually name a time or a day?
+ *
+ * "Please send someone quickly", "jaldi", "asap", "\u0641\u0648\u0631\u064B\u0627" are urgency: the
+ * customer is telling us how bad it is, not asking for a slot. Recorded as a
+ * requested time, they become a line on the dispatcher's screen saying the
+ * customer asked for "quickly", and a reply telling them their requested time
+ * was passed on - a time nobody can meet, because it was never a time.
+ *
+ * The reply checker already knows what a time looks like, so this asks it:
+ * a clock time, a day, or an arrival window counts; the vague-timeframe rules
+ * (`duration_promise`) deliberately do not.
+ */
+const BARE_CLOCK_TIME = /\b\d{1,2}\s*[:.]\s*\d{2}\b|\b\d{1,2}\s*(am|pm)\b/i;
+
+/**
+ * "o'clock" in the languages we answer in. The word only ever follows a
+ * number, written as a digit or spelled out, so it is a time marker on its
+ * own - which is what "\u062A\u06CC\u0646 \u0628\u062C\u06D2" needs, having no digit in it anywhere.
+ */
+const OCLOCK = /(o'clock|\u092C\u091C\u0947|\u0628\u062C\u06D2|\u0628\u062C\u0647)/i;
+
+/**
+ * A number next to a part-of-day word: "\u0663 \u0645\u0633\u0627\u0621\u064B". The digit is required here
+ * because "\u0635\u0628\u0627\u062D \u0627\u0644\u062E\u064A\u0631" is just good morning.
+ */
+const DIGIT_WITH_DAYPART =
+  /\d{1,2}\s*(\u0645\u0633\u0627\u0621|\u0635\u0628\u0627\u062D|\u0638\u0647\u0631|\u0639\u0635\u0631)/i;
+
+export function namesATime(text: string): boolean {
+  // The reply rules want a promise ("we will come at 3pm"); a customer just
+  // writes "3pm", so a bare clock time counts on its own. Digits are
+  // normalised first, because they may be Arabic-Indic.
+  const digits = normaliseDigits(text);
+  if (BARE_CLOCK_TIME.test(digits) || OCLOCK.test(digits) || DIGIT_WITH_DAYPART.test(digits)) {
+    return true;
+  }
+  return scanReply(text, { only: ["clock_time", "day_reference", "arrival_window"] }).length > 0;
+}
+
 /** One line we can hand back to the model so it knows what to fix. */
 export function describeViolations(violations: Violation[]): string {
   return violations.map((violation) => violation.detail).join("; ");
 }
 
-export const __testing = { prepare, prepareForSecrets, RULES, REQUESTED_TIME_PHRASES };
+export const __testing = { prepare, prepareForSecrets, RULES, REQUESTED_TIME_PHRASES, LOGGED_PHRASES, SERIAL_REQUEST_PHRASES };

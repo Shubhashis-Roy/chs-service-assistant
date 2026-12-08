@@ -90,7 +90,14 @@ export function listQueue(overrides: Partial<DispatcherDeps> = {}): TicketEnvelo
 const URGENCY_ORDER = ["P1", "P2", "P3", "P4"];
 
 /**
- * Worst first: anything escalated for safety, then by urgency, then oldest.
+ * Worst first: anything escalated for safety, then by urgency, then newest.
+ *
+ * The last step is the only one that is about convenience rather than policy.
+ * Tickets of the same urgency are interchangeable to the triage rules, and
+ * the one that just arrived is the one the dispatcher is most likely to be
+ * looking for - so it goes on top of its group rather than at the bottom.
+ * Urgency still outranks it: a new P4 never jumps an older P1.
+ *
  * This is the dispatcher's working order, so it belongs with the rest of the
  * dispatcher rules rather than in a page component.
  */
@@ -106,7 +113,7 @@ export function sortQueueForDispatcher(envelopes: TicketEnvelope[]): TicketEnvel
     };
     if (urgency(left) !== urgency(right)) return urgency(left) - urgency(right);
 
-    return left.created_at.localeCompare(right.created_at);
+    return right.created_at.localeCompare(left.created_at);
   });
 }
 

@@ -48,6 +48,12 @@ export interface CaseAttachment {
   description_en: string;
   transcript_original: string | null;
   transcript_en: string | null;
+  /**
+   * A serial the vision step believed it could read on this photo. Kept so
+   * code can tell a serial that came from a photo on this case from one the
+   * model produced some other way; it is a candidate, never a match.
+   */
+  serialRead?: string | null;
   /** Set when the file could not be used, so the ticket can say so honestly. */
   problem: string | null;
 }
@@ -61,9 +67,13 @@ export interface InboundRecord {
   ts: string;
   kind: "text" | "voice" | "image";
   /**
-   * Only what the customer wrote or said - typed words, a voice transcript, a
-   * photo's caption - because this is replayed to them as their own message.
-   * Empty for a photo with no caption; `file` is what there is to show.
+   * Only what the customer TYPED: their words, or the caption beside a file,
+   * because this is replayed to them as their own message. Empty for a photo
+   * or a voice note sent on its own; `file` is what there is to show.
+   *
+   * A voice note's transcript is deliberately not here. The recording itself
+   * is played back, and printing our reading of it underneath puts words in
+   * the customer's mouth - wrong ones, when a transcript slips.
    */
   text: string;
   /** Path under data/, for playing back an attachment. Null for text. */
@@ -93,6 +103,21 @@ export interface CaseState {
   aiUnavailable: boolean;
   /** So we explain the closed desk once, not on every reply. */
   outsideHoursNotified: boolean;
+  /**
+   * What the emergency line was last sent for: the safety wording found in
+   * the customer's messages, or a marker when there was none. Null until it
+   * has been sent at all. A conversation gets that number once; repeating it
+   * on every turn of a P1 reads as a new alarm each time, so it is only sent
+   * again when a NEW safety symptom appears.
+   */
+  emergencyLineSentFor: string | null;
+  /**
+   * The serials that were on the table last time we asked this customer which
+   * machine it is. It is what makes "the customer chose one" a checkable
+   * claim: a choice has to be an answer to a question we asked, and it has to
+   * be one of the machines that question was about.
+   */
+  machineChoicesOffered: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -153,6 +178,8 @@ export function createCase(input: CreateCaseInput): CaseState {
     notes: [],
     aiUnavailable: false,
     outsideHoursNotified: false,
+    emergencyLineSentFor: null,
+    machineChoicesOffered: [],
     createdAt: timestamp,
     updatedAt: timestamp,
   };
@@ -266,6 +293,15 @@ export function markOutsideHoursNotified(state: CaseState): CaseState {
   return { ...state, outsideHoursNotified: true };
 }
 
+export function markEmergencyLineSent(state: CaseState, signature: string): CaseState {
+  return { ...state, emergencyLineSentFor: signature };
+}
+
+/** Records what we just asked about, so the next turn can check the answer. */
+export function offerMachineChoices(state: CaseState, serials: string[]): CaseState {
+  return { ...state, machineChoicesOffered: serials };
+}
+
 export function countTurn(state: CaseState): CaseState {
   return { ...state, turnCount: state.turnCount + 1 };
 }
@@ -308,7 +344,12 @@ export function createCaseStore(config: Config = getConfig()): CaseStore {
       if (!fs.existsSync(file)) return null;
       const loaded = JSON.parse(fs.readFileSync(file, "utf8")) as CaseState;
       // A case saved before a field existed must still load.
-      return { ...loaded, inbox: loaded.inbox ?? [] };
+      return {
+        ...loaded,
+        inbox: loaded.inbox ?? [],
+        machineChoicesOffered: loaded.machineChoicesOffered ?? [],
+        emergencyLineSentFor: loaded.emergencyLineSentFor ?? null,
+      };
     },
 
     save(state, now) {

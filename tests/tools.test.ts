@@ -30,7 +30,19 @@ function caseFor(phone: string, live: Repo): CaseState {
 }
 
 function run(state: CaseState, live: Repo, calls: ToolCall[]) {
-  return runToolCalls(state, calls, live, createNullLogger());
+  // The null logger keeps everything in memory, which is where the refusals
+  // belong: they are for the run log and the model, never for the ticket.
+  const logger = createNullLogger();
+  return { ...runToolCalls(state, calls, live, logger), logger };
+}
+
+/** Everything the run log recorded as refused, as one string. */
+function refusals(logger: ReturnType<typeof createNullLogger>): string {
+  return logger
+    .read()
+    .filter((entry) => entry.event === "tool_claim_refused")
+    .map((entry) => (entry.refused as string[]).join(" "))
+    .join(" ");
 }
 
 /** Walks a result object and returns every key and string value it contains. */
@@ -121,8 +133,11 @@ describe("find_machine", () => {
       found: false,
       reason: "no machine with that serial on this account",
     });
-    // The dispatcher still gets told, because the customer does not.
-    expect(other.state.notes.join(" ")).toContain("another customer");
+    // Reviewable in the run log, and nowhere near the ticket: a dispatcher
+    // reading about serials the assistant looked up learns about us, not
+    // about their customer.
+    expect(refusals(other.logger)).toContain("belongs to another customer");
+    expect(other.state.notes.join(" ")).not.toContain("another customer");
   });
 
   it("tells an unverified sender nothing about any serial", () => {
@@ -140,9 +155,13 @@ describe("find_machine", () => {
 });
 
 describe("update_case", () => {
-  it("confirms a serial that belongs to the sender and fills in the site", () => {
+  it("confirms a serial the customer actually typed, and fills in the site", () => {
     const live = repo();
-    const { state } = run(caseFor("+971500000101", live), live, [
+    const said = {
+      ...caseFor("+971500000101", live),
+      originalMessages: ["The roof unit vrf hd 4410 is not cooling"],
+    };
+    const { state } = run(said, live, [
       {
         name: "update_case",
         args: { machine_serial: "VRF-HD-4410", machine_source: "customer_stated" },
@@ -155,12 +174,80 @@ describe("update_case", () => {
     expect(state.facts.machineType).toBe("VRF outdoor unit");
   });
 
+  it("refuses 'the customer said it' when the customer never said it", () => {
+    const live = repo();
+    const { state, results, logger } = run(caseFor("+971500000101", live), live, [
+      {
+        name: "update_case",
+        args: { machine_serial: "VRF-HD-4410", machine_source: "customer_stated" },
+      },
+    ]);
+
+    // The serial is still recorded - it is probably the right machine - but
+    // the claim that the customer confirmed it is not accepted.
+    expect(state.facts.serial).toBe("VRF-HD-4410");
+    expect(state.facts.machineMatch).toBe("inferred_needs_confirmation");
+    const result = results[0]?.result as { warnings?: string[]; machine_confirmed?: boolean };
+    expect(result.machine_confirmed).toBe(false);
+    expect(result.warnings?.join(" ")).toContain("Ask the customer which machine");
+    // Said to the model and to the run log; never written onto the case,
+    // where it would reach notes_for_dispatcher and outlive the correction.
+    expect(refusals(logger)).toContain("Recorded as not confirmed");
+    expect(state.notes.join(" ")).not.toContain("Recorded as not confirmed");
+  });
+
+  it("accepts a choice only between the machines the customer was offered", () => {
+    const live = repo();
+    const asked = {
+      ...caseFor("+971500000102", live),
+      machineChoicesOffered: ["SPL-SB-1288", "SPL-SB-1289"],
+    };
+
+    const chosen = run(asked, live, [
+      {
+        name: "update_case",
+        args: { machine_serial: "SPL-SB-1289", machine_source: "customer_chose_from_list" },
+      },
+    ]);
+    expect(chosen.state.facts.machineMatch).toBe("confirmed_by_customer");
+
+    const unasked = run(caseFor("+971500000102", live), live, [
+      {
+        name: "update_case",
+        args: { machine_serial: "SPL-SB-1289", machine_source: "customer_chose_from_list" },
+      },
+    ]);
+    expect(unasked.state.facts.machineMatch).toBe("inferred_needs_confirmation");
+  });
+
   it("keeps a photo-read serial as 'from photo', not as customer-confirmed", () => {
+    const live = repo();
+    const sawIt = {
+      ...caseFor("+971500000103", live),
+      attachments: [
+        {
+          type: "image" as const,
+          file: "plate.jpg",
+          description_en: "A nameplate.",
+          serialRead: "CR-MD-6602",
+          transcript_original: null,
+          transcript_en: null,
+          problem: null,
+        },
+      ],
+    };
+    const { state } = run(sawIt, live, [
+      { name: "update_case", args: { machine_serial: "CR-MD-6602", machine_source: "photo" } },
+    ]);
+    expect(state.facts.machineMatch).toBe("matched_from_photo");
+  });
+
+  it("refuses 'read from a photo' when no photo on this case showed it", () => {
     const live = repo();
     const { state } = run(caseFor("+971500000103", live), live, [
       { name: "update_case", args: { machine_serial: "CR-MD-6602", machine_source: "photo" } },
     ]);
-    expect(state.facts.machineMatch).toBe("matched_from_photo");
+    expect(state.facts.machineMatch).toBe("inferred_needs_confirmation");
   });
 
   it("records another customer's serial as unconfirmed and warns the model", () => {
@@ -177,6 +264,87 @@ describe("update_case", () => {
     expect(JSON.stringify(results[0]?.result)).toContain("not on this account");
   });
 
+  it("records no machine when several of theirs fit the description", () => {
+    const live = repo();
+    // C-1003 has two cold-room condensing units. "Cold room compressor" is
+    // true of both, so picking one would send a technician to the wrong
+    // chamber on a coin flip.
+    const { state, results, logger } = run(caseFor("+971500000103", live), live, [
+      {
+        name: "update_case",
+        args: {
+          machine_description: "the cold room compressor is not working",
+          machine_serial: "CR-MD-6602",
+          machine_source: "inferred",
+        },
+      },
+    ]);
+
+    expect(state.facts.serial).toBeNull();
+    expect(state.facts.machineMatch).toBe("unknown");
+    const result = results[0]?.result as { warnings?: string[]; machine_confirmed?: boolean };
+    expect(result.machine_confirmed).toBe(false);
+    expect(result.warnings?.join(" ")).toContain("More than one of this customer's machines fits");
+    expect(refusals(logger)).toContain("Not recorded");
+    expect(state.notes.join(" ")).not.toContain("Not recorded");
+  });
+
+  it("still takes an inferred serial when only one of their machines fits", () => {
+    const live = repo();
+    // C-1006 has two chillers and one air handling unit. "The AHU" can only
+    // be the one, so there is nothing to ask about - it is recorded, still
+    // flagged for the dispatcher to confirm.
+    const { state } = run(caseFor("+971500000106", live), live, [
+      {
+        name: "update_case",
+        args: {
+          machine_description: "the air handling unit on level 12",
+          machine_serial: "AHU-OT-0092",
+          machine_source: "inferred",
+        },
+      },
+    ]);
+
+    expect(state.facts.serial).toBe("AHU-OT-0092");
+    expect(state.facts.machineMatch).toBe("inferred_needs_confirmation");
+  });
+});
+
+describe("asking for speed is not asking for a time", () => {
+  const SPEED = [
+    ["en", "please send someone quickly"],
+    ["hi", "\u0915\u0943\u092A\u092F\u093E \u091C\u0932\u094D\u0926\u0940 \u0915\u093F\u0938\u0940 \u0915\u094B \u092D\u0947\u091C\u0947\u0902"],
+    ["ur", "\u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u062C\u0644\u062F\u06CC \u06A9\u0633\u06CC \u06A9\u0648 \u0628\u06BE\u06CC\u062C\u06CC\u06BA"],
+    ["ar", "\u0623\u0631\u0633\u0644\u0648\u0627 \u0623\u062D\u062F\u064B\u0627 \u0628\u0633\u0631\u0639\u0629 \u0645\u0646 \u0641\u0636\u0644\u0643\u0645"],
+  ] as const;
+
+  for (const [language, words] of SPEED) {
+    it(`records none from ${language}: "${words}"`, () => {
+      const live = repo();
+      const { state, results } = run(caseFor("+971500000101", live), live, [
+        { name: "update_case", args: { requested_time: words, urgency_suggested: "P2" } },
+      ]);
+
+      expect(state.facts.requestedTimeVerbatim).toBeNull();
+      const result = results[0]?.result as { warnings?: string[] };
+      expect(result.warnings?.join(" ")).toContain("asks for speed, not a time");
+      // The dispatcher still learns they want it soon, in the right field.
+      expect(state.notes.join(" ")).toContain("urgent visit but gave no specific time");
+    });
+  }
+
+  it("keeps a time they actually named", () => {
+    const live = repo();
+    const { state, results } = run(caseFor("+971500000101", live), live, [
+      { name: "update_case", args: { requested_time: "can you come at 3pm today?" } },
+    ]);
+
+    expect(state.facts.requestedTimeVerbatim).toBe("can you come at 3pm today?");
+    expect((results[0]?.result as { warnings?: string[] }).warnings).toBeUndefined();
+  });
+});
+
+describe("the site", () => {
   it("fills the site automatically when the customer has exactly one", () => {
     const live = repo();
     const { state } = run(caseFor("+971500000102", live), live, [

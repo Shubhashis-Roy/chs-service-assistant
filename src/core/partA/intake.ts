@@ -55,17 +55,27 @@ export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export interface IntakeResult {
   /** What the conversation model is shown. Null when we must not call it. */
   modelText: string | null;
-  /** What goes into the ticket's original_messages. */
+  /**
+   * What goes into the ticket's `original_messages`: the customer's own words
+   * and nothing else, with a voice note marked as one so a technician can see
+   * it was spoken rather than typed.
+   *
+   * It never carries what *we* made of a file. A description of a photo is
+   * ours, not theirs, and a line like "the image shows a controller showing
+   * alarm A12" sitting among the customer's messages reads as something they
+   * said. It goes to `attachments[].description_en`, where its author is
+   * clear.
+   */
   originalText: string;
   /**
    * Only what the customer themselves wrote or said: typed words, a voice
    * note's transcript, a photo's caption. Empty for a photo sent on its own,
    * because a photo has no words.
    *
-   * This is what the chat page shows back to them. `originalText` may also
-   * carry what *we* made of a file ("[photo: a controller showing alarm
-   * A12]") - true, useful on the ticket, and not something the customer
-   * typed, so it must not appear in their own message bubble.
+   * The same words as `originalText` without the voice marker. It is also the
+   * script we read the customer's language from, which is why a voice note
+   * keeps its transcript here even though the chat page shows the recording
+   * rather than the words.
    */
   customerText: string;
   /** Language signal from this message, if any. */
@@ -88,7 +98,9 @@ function tooLarge(
 ): IntakeResult {
   return {
     modelText: null,
-    originalText: `[${message.type}: file too large (${message.bytes.byteLength} bytes, limit ${limit})]`,
+    // The customer said nothing we can quote; the attachment below records
+    // the file and why it was refused.
+    originalText: "",
     customerText: "",
     language: null,
     attachment: {
@@ -116,7 +128,7 @@ async function readVoice(
   } catch {
     return {
       modelText: null,
-      originalText: `[voice note: unsupported file type ${message.fileName}]`,
+      originalText: "",
       customerText: "",
       language: null,
       attachment: {
@@ -145,7 +157,7 @@ async function readVoice(
   if (!heard.is_clear || !heard.transcript_original) {
     return {
       modelText: null,
-      originalText: `[voice note could not be understood: ${heard.unclear_reason ?? "unclear audio"}]`,
+      originalText: "",
       customerText: "",
       language: null,
       attachment: {
@@ -164,7 +176,10 @@ async function readVoice(
   const english = heard.transcript_en ?? "";
   return {
     modelText: `[voice note, language ${heard.language}] ${heard.transcript_original}\n(English: ${english})`,
-    originalText: heard.transcript_original,
+    // Marked, because on a ticket a bare sentence reads as something typed,
+    // and a transcript is a machine's reading of audio - worth knowing when
+    // a word looks wrong. The English goes to the attachment, not here.
+    originalText: `[voice note] ${heard.transcript_original}`,
     // A voice note is the customer speaking, so the transcript is their words.
     customerText: heard.transcript_original,
     language: heard.language,
@@ -193,7 +208,7 @@ async function readImage(
   } catch {
     return {
       modelText: null,
-      originalText: `[photo: unsupported file type ${message.fileName}]`,
+      originalText: "",
       customerText: "",
       language: null,
       attachment: {
@@ -215,7 +230,7 @@ async function readImage(
   if (!seen.readable) {
     return {
       modelText: null,
-      originalText: `[photo could not be read: ${seen.unreadable_reason ?? "unreadable"}]`,
+      originalText: "",
       customerText: "",
       language: null,
       attachment: {
@@ -237,7 +252,7 @@ async function readImage(
     // were a nameplate is how a wrong serial gets onto a ticket.
     return {
       modelText: null,
-      originalText: `[photo: ${seen.description_en}]`,
+      originalText: "",
       customerText: "",
       language: null,
       attachment: {
@@ -270,13 +285,16 @@ async function readImage(
     modelText:
       `[photo read by system: ${summary}]\n${seen.description_en}\n` +
       `Any serial above is only what the photo appears to show. Check it with find_machine before relying on it.`,
-    originalText: `[photo: ${seen.description_en}]`,
+    originalText: "",
     customerText: "",
     language: null,
     attachment: {
       type: "image",
       file: message.fileName,
       description_en: seen.description_en,
+      // Kept apart from the description so code can later ask "did this
+      // serial come off a photo on this case?" without parsing prose.
+      serialRead: seen.serial_number,
       transcript_original: null,
       transcript_en: null,
       problem: null,

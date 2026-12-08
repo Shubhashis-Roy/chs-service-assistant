@@ -53,7 +53,7 @@ describe("applySafetyRules", () => {
 
     expect(next.facts.safetyConcern).toBe(true);
     expect(next.facts.urgencySuggested).toBe("P1");
-    expect(next.notes.join(" ")).toContain("Forced to P1");
+    expect(next.notes.join(" ")).toContain("raised to P1");
   });
 
   it("escalates when the model flags safety even with no keyword", () => {

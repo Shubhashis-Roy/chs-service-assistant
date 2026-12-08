@@ -101,15 +101,18 @@ describe("what the customer is shown as their own message", () => {
 
     expect(result.customerText).toBe("Compressor stopped");
     expect(result.customerText).not.toContain("nameplate");
-    // The description is not lost - it still goes on the ticket.
-    expect(result.originalText).toContain("A nameplate on an outdoor unit.");
+    // Nor does our reading of the photo reach the ticket's record of what the
+    // customer said. It is attributed to the attachment instead.
+    expect(result.originalText).toBe("Compressor stopped");
+    expect(result.attachment?.description_en).toBe("A nameplate on an outdoor unit.");
   });
 
   it("is empty for a photo sent on its own, because the customer wrote nothing", async () => {
     const result = await intake({ type: "image", fileName: "plate.png", bytes: BYTES }, readablePhoto());
 
     expect(result.customerText).toBe("");
-    expect(result.originalText).toContain("A nameplate on an outdoor unit.");
+    expect(result.originalText).toBe("");
+    expect(result.attachment?.description_en).toBe("A nameplate on an outdoor unit.");
   });
 
   it("is the transcript for a voice note: those are the customer's own words", async () => {

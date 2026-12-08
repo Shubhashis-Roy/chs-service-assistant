@@ -26,11 +26,24 @@ export const FALLBACK_KEYS = [
   "outside_hours_note",
   "ask_missing",
   "emergency_line_note",
+  "requested_time_passed_on",
+  "ask_which_machine",
+  "confirm_machine",
+  "ask_machine_description",
+  "ask_symptom",
+  "ask_identity",
+  "ask_details",
+  "logged_unverified",
 ] as const;
 
 export type FallbackKey = (typeof FALLBACK_KEYS)[number];
 
-/** {{line}} is the only substitution; it is filled with the emergency number. */
+/**
+ * {{line}} is the emergency number. {{options}} is one or more machines named
+ * the way the register names them - type and location, never a serial - so
+ * the English words inside an Arabic or Urdu sentence are the same words that
+ * are on the equipment and in front of the dispatcher.
+ */
 type Messages = Record<FallbackKey, string>;
 
 const EN: Messages = {
@@ -49,7 +62,7 @@ const EN: Messages = {
   ai_unavailable:
     "Thank you. Your message has been received and logged for our service team. I cannot process the details automatically at the moment, so a colleague will follow up with you. Our dispatcher will agree any visit with you directly.",
   safe_generic_ack:
-    "Thank you. I have logged your request for our service team. They will contact you to arrange the visit.",
+    "Thank you. I have logged your request for our service team. They will contact you to confirm the details.",
   safety_message:
     "For your safety: if it is safe to do so, switch the equipment off at the isolator, keep everyone away from the area, and call our emergency line {{line}}.",
   outside_hours_note:
@@ -58,6 +71,22 @@ const EN: Messages = {
     "Which machine is it? Please send the serial number or a photo of its nameplate.",
   emergency_line_note:
     "If this gets worse before the desk opens, you can reach our emergency line {{line}}.",
+  // Says that the time was passed on and that it is not agreed, and never
+  // repeats the time itself: repeating it is how a customer ends up reading
+  // their own request back as if we had accepted it.
+  requested_time_passed_on:
+    "I have passed your requested time on to our dispatcher. It is not confirmed yet; they will contact you to agree a visit.",
+  ask_which_machine: "Which one is it: {{options}}?",
+  confirm_machine: "Just to be sure I send the right details: is it {{options}}?",
+  ask_machine_description:
+    "Which unit is it? Please tell me what type it is and where it is - for example \"split AC, dining area\".",
+  ask_symptom: "What is the unit doing wrong, and since when?",
+  ask_identity: "Could you tell me your name, your company, and which site this is?",
+  ask_details: "Could you tell me a little more, so I can pass this to our service team?",
+  // For a sender we cannot look up. It promises the call-back our own policy
+  // requires before any visit is booked, and no timeframe for it.
+  logged_unverified:
+    "Thank you. Your request has been logged for our service team. A colleague will call you back on this number to confirm the details.",
 };
 
 const AR: Messages = {
@@ -76,7 +105,7 @@ const AR: Messages = {
   ai_unavailable:
     "شكرًا لك. وصلتنا رسالتك وتم تسجيلها لفريق الخدمة. لا أستطيع معالجة التفاصيل تلقائيًا في الوقت الحالي، وسيتابع معك أحد الزملاء. سيتفق معك مسؤول الجدولة على الزيارة مباشرة.",
   safe_generic_ack:
-    "شكرًا لك. سجّلت طلبك لفريق الخدمة، وسيتواصلون معك لترتيب الزيارة.",
+    "شكرًا لك. سجّلت طلبك لفريق الخدمة، وسيتواصلون معك لتأكيد التفاصيل.",
   safety_message:
     "من أجل سلامتك: إذا كان ذلك آمنًا، أوقف تشغيل الجهاز من مفتاح العزل، وأبعد الجميع عن المكان، واتصل بخط الطوارئ {{line}}.",
   outside_hours_note:
@@ -85,6 +114,17 @@ const AR: Messages = {
     "أي جهاز هو؟ يرجى إرسال الرقم التسلسلي أو صورة للوحة بياناته.",
   emergency_line_note:
     "إذا ساءت الحالة قبل فتح المكتب، يمكنك الاتصال بخط الطوارئ {{line}}.",
+  requested_time_passed_on:
+    "لقد أبلغت الموزّع بالوقت الذي طلبته. لم يتم تأكيده بعد؛ سيتواصل معك للاتفاق على الزيارة.",
+  ask_which_machine: "أي وحدة هي؟ الوحدة الموجودة في {{options}}؟",
+  confirm_machine: "للتأكد من إرسال التفاصيل الصحيحة: هل هي الوحدة الموجودة في {{options}}؟",
+  ask_machine_description:
+    "أي وحدة هي؟ من فضلك أخبرني بنوعها وأين توجد، مثلاً: مكيف سبليت في صالة الطعام.",
+  ask_symptom: "ما المشكلة في الجهاز، ومنذ متى؟",
+  ask_identity: "هل يمكنك إخباري باسمك واسم شركتك وأي موقع هذا؟",
+  ask_details: "هل يمكنك إخباري بالمزيد حتى أتمكن من تحويل طلبك إلى فريق الخدمة؟",
+  logged_unverified:
+    "شكرًا لك. تم تسجيل طلبك لفريق الخدمة. سيتصل بك أحد الزملاء على هذا الرقم لتأكيد التفاصيل.",
 };
 
 const HI: Messages = {
@@ -103,7 +143,7 @@ const HI: Messages = {
   ai_unavailable:
     "धन्यवाद। आपका संदेश मिल गया है और सर्विस टीम के लिए दर्ज कर लिया गया है। मैं विवरण स्वयं संसाधित नहीं कर पा रहा हूँ, इसलिए हमारी टीम आपसे संपर्क करेगी। विज़िट के बारे में डिस्पैचर आपसे सीधे बात करेंगे।",
   safe_generic_ack:
-    "धन्यवाद। मैंने आपका अनुरोध सर्विस टीम के लिए दर्ज कर लिया है। विज़िट तय करने के लिए टीम आपसे संपर्क करेगी।",
+    "धन्यवाद। मैंने आपका अनुरोध सर्विस टीम के लिए दर्ज कर लिया है। विवरण की पुष्टि के लिए टीम आपसे संपर्क करेगी।",
   safety_message:
     "आपकी सुरक्षा के लिए: यदि सुरक्षित हो तो उपकरण को आइसोलेटर से बंद कर दें, सभी को उस जगह से दूर रखें, और हमारी आपातकालीन लाइन {{line}} पर कॉल करें।",
   outside_hours_note:
@@ -112,6 +152,17 @@ const HI: Messages = {
     "यह कौन सी मशीन है? कृपया सीरियल नंबर या उसकी नेमप्लेट की फ़ोटो भेजें।",
   emergency_line_note:
     "यदि डेस्क खुलने से पहले स्थिति और बिगड़े, तो आप हमारी आपातकालीन लाइन {{line}} पर कॉल कर सकते हैं।",
+  requested_time_passed_on:
+    "आपका अनुरोधित समय हमारे डिस्पैचर तक पहुँचा दिया गया है। इसकी पुष्टि नहीं हुई है; वे आपसे संपर्क करके विज़िट तय करेंगे।",
+  ask_which_machine: "यह कौन सी यूनिट है - {{options}} में लगी हुई?",
+  confirm_machine: "सही जानकारी भेजने के लिए पुष्टि कर लूँ: क्या यह {{options}} वाली यूनिट है?",
+  ask_machine_description:
+    "यह कौन सी यूनिट है? कृपया बताएं कि यह किस प्रकार की है और कहाँ लगी है - जैसे \"स्प्लिट एसी, डाइनिंग एरिया\"।",
+  ask_symptom: "यूनिट में क्या समस्या आ रही है, और कब से?",
+  ask_identity: "कृपया अपना नाम, अपनी कंपनी और यह कौन सा साइट है, बता दीजिए?",
+  ask_details: "कृपया थोड़ा और बताइए, ताकि मैं इसे हमारी सर्विस टीम तक पहुँचा सकूँ।",
+  logged_unverified:
+    "धन्यवाद। आपका अनुरोध हमारी सर्विस टीम के लिए दर्ज कर लिया गया है। हमारा एक सहयोगी विवरण की पुष्टि के लिए आपको इसी नंबर पर कॉल करेगा।",
 };
 
 const UR: Messages = {
@@ -130,7 +181,7 @@ const UR: Messages = {
   ai_unavailable:
     "شکریہ۔ آپ کا پیغام موصول ہو گیا ہے اور سروس ٹیم کے لیے درج کر لیا گیا ہے۔ میں تفصیلات خودکار طریقے سے پروسیس نہیں کر پا رہا، اس لیے ہماری ٹیم آپ سے رابطہ کرے گی۔ وزٹ کے بارے میں ڈسپیچر آپ سے براہِ راست بات کریں گے۔",
   safe_generic_ack:
-    "شکریہ۔ میں نے آپ کی درخواست سروس ٹیم کے لیے درج کر لی ہے۔ وزٹ طے کرنے کے لیے ٹیم آپ سے رابطہ کرے گی۔",
+    "شکریہ۔ میں نے آپ کی درخواست سروس ٹیم کے لیے درج کر لی ہے۔ تفصیلات کی تصدیق کے لیے ٹیم آپ سے رابطہ کرے گی۔",
   safety_message:
     "آپ کی حفاظت کے لیے: اگر محفوظ ہو تو آلہ آئسولیٹر سے بند کر دیں، سب کو اس جگہ سے دور رکھیں، اور ہماری ایمرجنسی لائن {{line}} پر کال کریں۔",
   outside_hours_note:
@@ -139,6 +190,17 @@ const UR: Messages = {
     "یہ کون سی مشین ہے؟ براہِ کرم سیریل نمبر یا اس کی نیم پلیٹ کی تصویر بھیجیں۔",
   emergency_line_note:
     "اگر ڈیسک کھلنے سے پہلے صورتحال زیادہ خراب ہو جائے تو آپ ہماری ایمرجنسی لائن {{line}} پر رابطہ کر سکتے ہیں۔",
+  requested_time_passed_on:
+    "آپ کا مطلوبہ وقت ہمارے ڈسپیچر تک پہنچا دیا گیا ہے۔ اس کی تصدیق نہیں ہوئی؛ وہ وزٹ طے کرنے کے لیے آپ سے رابطہ کریں گے۔",
+  ask_which_machine: "یہ کون سی یونٹ ہے - {{options}} میں لگی ہوئی؟",
+  confirm_machine: "درست تفصیلات بھیجنے کے لیے تصدیق کر لوں: کیا یہ {{options}} والی یونٹ ہے؟",
+  ask_machine_description:
+    "یہ کون سی یونٹ ہے؟ براہِ کرم بتائیں کہ یہ کس قسم کی ہے اور کہاں لگی ہے - مثلاً \"سپلٹ اے سی، ڈائننگ ایریا\"۔",
+  ask_symptom: "یونٹ میں کیا خرابی ہے، اور کب سے؟",
+  ask_identity: "براہِ کرم اپنا نام، اپنی کمپنی اور یہ کون سی سائٹ ہے، بتا دیجیے؟",
+  ask_details: "براہِ کرم کچھ مزید بتائیں، تاکہ میں یہ ہماری سروس ٹیم تک پہنچا سکوں۔",
+  logged_unverified:
+    "شکریہ۔ آپ کی درخواست سروس ٹیم کے لیے درج کر لی گئی ہے۔ ہمارا ایک ساتھی تفصیلات کی تصدیق کے لیے آپ کو اسی نمبر پر کال کرے گا۔",
 };
 
 const BY_LANGUAGE: Record<SupportedLanguage, Messages> = { en: EN, ar: AR, hi: HI, ur: UR };
@@ -151,14 +213,16 @@ const BY_LANGUAGE: Record<SupportedLanguage, Messages> = { en: EN, ar: AR, hi: H
 export function fallbackMessage(
   key: FallbackKey,
   language: string,
-  values: { line?: string } = {},
+  values: { line?: string; options?: string } = {},
 ): string {
   const messages = isSupportedLanguage(language)
     ? BY_LANGUAGE[language]
     : BY_LANGUAGE[DEFAULT_LANGUAGE];
 
-  const text = messages[key];
-  return values.line ? text.replace(/\{\{line\}\}/g, values.line) : text;
+  let text = messages[key];
+  if (values.line) text = text.replace(/\{\{line\}\}/g, values.line);
+  if (values.options) text = text.replace(/\{\{options\}\}/g, values.options);
+  return text;
 }
 
 export const __testing = { BY_LANGUAGE };

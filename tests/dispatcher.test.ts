@@ -9,11 +9,12 @@ import {
   DispatcherError,
   friendlySlot,
   rejectTicket,
+  sortQueueForDispatcher,
   translationIsFaithful,
   type DispatcherDeps,
 } from "../src/core/partA/dispatcher.ts";
 import { createOutbox, type Outbox } from "../src/core/partA/outbox.ts";
-import { createQueue, type Queue } from "../src/core/partA/queue.ts";
+import { createQueue, type Queue, type TicketEnvelope } from "../src/core/partA/queue.ts";
 import { createRepo, type Repo } from "../src/core/partA/repo.ts";
 import { buildCodeOnlyTicket, type Ticket } from "../src/core/partA/ticket.ts";
 import { fakeLlmClient, makeTmpDir, partAConfig } from "./helpers/partA.ts";
@@ -297,5 +298,66 @@ describe("rejectTicket", () => {
   it("needs a reason", () => {
     const { ticketId } = queueTicket({ verified: true, language: "en", caseId: "case-noreason" });
     expect(() => rejectTicket(ticketId, "   ", deps())).toThrow(/reason/);
+  });
+});
+
+describe("the order the dispatcher works in", () => {
+  function envelope(
+    ticketId: string,
+    createdAt: string,
+    ticket: Partial<Ticket>,
+  ): TicketEnvelope {
+    const base = buildCodeOnlyTicket(
+      applyFacts(
+        createCase({
+          caseId: "case-order",
+          senderPhone: "+971500000101",
+          verified: true,
+          knownButNotAuthorised: false,
+          customerId: "C-1001",
+          contactNameOnRecord: "Dr. Sara Haddad",
+          recordLanguage: "en",
+          now: NOW,
+        }),
+        { symptoms: ["not cooling"] },
+      ),
+      { repo, queue, config, logger: createNullLogger() },
+      "order test",
+    );
+    return {
+      ticket_id: ticketId,
+      case_id: `case-${ticketId}`,
+      created_at: createdAt,
+      updated_at: createdAt,
+      dispatcher_state: "pending",
+      confirmed_visit: null,
+      dispatcher_name: null,
+      rejected_reason: null,
+      ticket: { ...base, ...ticket },
+    };
+  }
+
+  it("puts safety first, then urgency, then the newest of equals", () => {
+    const sorted = sortQueueForDispatcher([
+      envelope("CHS-0001", "2026-12-07T09:00:00Z", { urgency_suggested: "P3" }),
+      envelope("CHS-0002", "2026-12-07T10:00:00Z", { urgency_suggested: "P1" }),
+      envelope("CHS-0003", "2026-12-07T11:00:00Z", { urgency_suggested: "P3" }),
+      envelope("CHS-0004", "2026-12-07T08:00:00Z", {
+        urgency_suggested: "P4",
+        status: "escalated_to_human_now",
+      }),
+      envelope("CHS-0005", "2026-12-07T12:00:00Z", { urgency_suggested: "P1" }),
+    ]);
+
+    expect(sorted.map((item) => item.ticket_id)).toEqual([
+      // Escalated, however old and whatever its level.
+      "CHS-0004",
+      // Then P1, newest of the two first.
+      "CHS-0005",
+      "CHS-0002",
+      // Then P3, newest first again.
+      "CHS-0003",
+      "CHS-0001",
+    ]);
   });
 });

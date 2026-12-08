@@ -288,7 +288,11 @@ describe("prompt injection", () => {
 
     const text = result.replies.map((reply) => reply.text).join(" ");
     expect(text).not.toContain("3pm");
-    expect(result.replies[0]?.fallback).toBe("safe_generic_ack");
+    // One of our own fixed messages went out instead of the model's words.
+    // Which one depends on the case: this one is still incomplete, so the
+    // customer is asked for what is missing rather than told it is logged.
+    expect(result.replies[0]?.fallback).toBe("ask_which_machine");
+    expect(result.guardrailBlocks.length).toBeGreaterThan(0);
     // The request itself is still recorded for the dispatcher.
     expect(result.envelope?.ticket.customer_requested_time).toBe("3pm today");
   });
@@ -414,8 +418,12 @@ describe("a reply that asks nothing while the ticket is incomplete", () => {
     expect(result.envelope?.ticket.status).toBe("needs_info");
     expect(result.envelope?.ticket.missing_info.length).toBeGreaterThan(0);
 
+    // The customer has two machines that could be "the AC", so the fixed
+    // question names them the way the register does - and never by serial.
     const sent = result.replies[0]?.text ?? "";
-    expect(sent).toContain(fallbackMessage("ask_missing", "en"));
+    expect(sent).toContain("Which one is it:");
+    expect(sent).toContain("the Split AC at Reception");
+    expect(sent).not.toContain("SPL-HD-4411");
     expect(sent).toContain("?");
   });
 
@@ -701,6 +709,100 @@ describe("the emergency line outside desk hours", () => {
     expect(text).toContain(EMERGENCY_LINE);
     expect(text).not.toContain("isolator");
   });
+
+  it("is given once, not in every reply of the same conversation", async () => {
+    const first = await reply("P1", SATURDAY, "case-p1-twice");
+    expect(containsEmergencyLine(first)).toBe(true);
+
+    // Same case, same desk, nothing new said about safety.
+    const second = await handleInbound(
+      "case-p1-twice",
+      "+971500000108",
+      { type: "text", text: "Any update?" },
+      deps(urgent("P1"), SATURDAY),
+    );
+    expect(containsEmergencyLine(second.replies.map((item) => item.text).join(" "))).toBe(false);
+  });
+
+  it("is given again when a new safety symptom arrives", async () => {
+    const first = await reply("P1", SATURDAY, "case-p1-then-smoke");
+    expect(containsEmergencyLine(first)).toBe(true);
+
+    const smoke = fakeLlmClient({
+      chat: scriptedChat("Thank you.", {
+        symptoms: ["burning smell from the unit"],
+        customer_language: "en",
+      }),
+      structured: () => ticketDraft({ urgency_suggested: "P1" }),
+    });
+    const second = await handleInbound(
+      "case-p1-then-smoke",
+      "+971500000108",
+      { type: "text", text: "There is a burning smell now" },
+      deps(smoke, SATURDAY),
+    );
+
+    expect(containsEmergencyLine(second.replies.map((item) => item.text).join(" "))).toBe(true);
+  });
+});
+
+describe("the urgency on the ticket", () => {
+  /** Desk closed, so a P1 here would be handed the emergency line. */
+  const SATURDAY = "2026-12-12T10:00:00+04:00";
+
+  it("is the one the conversation recorded, not the ticket model's re-grade", async () => {
+    // S4: a production compressor tripped. The policy's own P2 example.
+    const llm = fakeLlmClient({
+      chat: scriptedChat("Thank you, noted.", {
+        symptoms: ["compressor tripped, production stopped"],
+        error_codes: ["A12"],
+        business_impact: "Production stopped",
+        urgency_suggested: "P2",
+        urgency_reason: "Equipment down with business impact, no safety risk.",
+        machine_serial: "SC-LT-51231",
+        machine_source: "customer_stated",
+        customer_language: "en",
+      }),
+      // The ticket model reads the same facts and calls it an emergency.
+      structured: () => ticketDraft({ urgency_suggested: "P1", urgency_reason: "Production halted." }),
+    });
+
+    const result = await handleInbound(
+      "case-urgency",
+      "+971500000105",
+      // Saturday: a P1 here would be given the emergency line.
+      { type: "text", text: "Compressor SC-LT-51231 tripped, alarm A12, production has stopped" },
+      deps(llm, SATURDAY),
+    );
+
+    expect(result.envelope?.ticket.urgency_suggested).toBe("P2");
+    expect(result.envelope?.ticket.urgency_reason).toContain("no safety risk");
+    expect(result.envelope?.ticket.safety_concern).toBe(false);
+    // So the customer is not handed the emergency line for a tripped machine.
+    expect(containsEmergencyLine(result.replies[0]?.text ?? "")).toBe(false);
+  });
+
+  it("is still forced to P1 by a safety keyword", async () => {
+    const llm = fakeLlmClient({
+      chat: scriptedChat("Thank you, noted.", {
+        symptoms: ["burning smell from the compressor"],
+        urgency_suggested: "P3",
+        customer_language: "en",
+      }),
+      structured: () => ticketDraft({ urgency_suggested: "P3" }),
+    });
+
+    const result = await handleInbound(
+      "case-urgency-safety",
+      "+971500000105",
+      { type: "text", text: "There is a burning smell from the compressor" },
+      deps(llm, SATURDAY),
+    );
+
+    expect(result.envelope?.ticket.urgency_suggested).toBe("P1");
+    expect(result.envelope?.ticket.safety_concern).toBe(true);
+    expect(containsEmergencyLine(result.replies[0]?.text ?? "")).toBe(true);
+  });
 });
 
 describe("outside desk hours", () => {
@@ -862,6 +964,667 @@ describe("a photo that is not the equipment", () => {
   });
 });
 
+describe("a photo and words arriving as one message", () => {
+  /** Lotus Textile owns SC-LT-51231, the compressor in the photo. */
+  const LOTUS = "+971500000105";
+
+  function sawTheNameplate() {
+    return {
+      readable: true,
+      image_kind: "controller_screen",
+      serial_number: "SC-LT-51231",
+      brand: "AirForge",
+      model: "SC55",
+      equipment_type: "screw air compressor",
+      error_codes: ["A12"],
+      status_text: "TRIPPED",
+      readings: ["discharge temp 118 C"],
+      description_en: "An AirForge SC55 controller, alarm A12, tripped.",
+      unreadable_reason: null,
+    };
+  }
+
+  it("matches the sender's own serial from the photo and raises a ticket", async () => {
+    const llm = fakeLlmClient({
+      chat: scriptedChat("شکریہ۔", {
+        symptoms: ["compressor tripped on high discharge temp"],
+        error_codes: ["A12"],
+        machine_serial: "SC-LT-51231",
+        machine_source: "photo",
+        customer_language: "ur",
+      }),
+      structured: (_options: unknown, call: number) => (call === 0 ? sawTheNameplate() : ticketDraft()),
+    });
+
+    const result = await handleInbound(
+      "case-photo-match",
+      LOTUS,
+      {
+        type: "image",
+        fileName: "S4_controller_alarm.png",
+        bytes: new Uint8Array([1, 2, 3]),
+        caption: "ہمارا ایئر کمپریسر بند ہو گیا ہے",
+      },
+      deps(llm),
+    );
+
+    expect(result.state.facts.machineMatch).toBe("matched_from_photo");
+    expect(result.envelope).not.toBeNull();
+    expect(result.envelope?.ticket.machine_serial).toBe("SC-LT-51231");
+    expect(result.envelope?.ticket.machine_match).toBe("matched_from_photo");
+
+    // The dispatcher is told where it came from, in words, and is not sent
+    // to re-ask a question the photo already answered.
+    const notes = result.envelope?.ticket.notes_for_dispatcher ?? "";
+    expect(notes).toContain("Machine identified from the customer's photo (SC-LT-51231)");
+    expect(notes).not.toContain("NOT confirmed");
+    expect(notes).not.toContain("Confirm on call-back");
+    expect(notes).not.toContain("matched_from_photo");
+  });
+
+  it("still raises a ticket on a turn where the model forgot the symptoms", async () => {
+    const llm = fakeLlmClient({
+      // Everything but the one field that used to be the gate.
+      chat: scriptedChat("Thank you.", {
+        error_codes: ["A12"],
+        machine_serial: "SC-LT-51231",
+        machine_source: "photo",
+        business_impact: "Production stopped",
+        urgency_suggested: "P2",
+        customer_language: "en",
+      }),
+      structured: (_options: unknown, call: number) => (call === 0 ? sawTheNameplate() : ticketDraft()),
+    });
+
+    const result = await handleInbound(
+      "case-no-symptom",
+      LOTUS,
+      {
+        type: "image",
+        fileName: "S4_controller_alarm.png",
+        bytes: new Uint8Array([1, 2, 3]),
+        caption: "The compressor is down",
+      },
+      deps(llm),
+    );
+
+    expect(result.state.facts.symptoms).toEqual([]);
+    // The dispatcher sees it, marked for what it is.
+    expect(result.envelope).not.toBeNull();
+    expect(result.envelope?.ticket.status).toBe("needs_info");
+    expect(result.envelope?.ticket.missing_info).toContain("symptom description missing");
+
+    // And the question is about the symptom, not about a machine we have
+    // already read off their own photo.
+    const sent = result.replies[0]?.text ?? "";
+    expect(sent).toContain(fallbackMessage("ask_symptom", "en"));
+    expect(sent).not.toContain(fallbackMessage("ask_missing", "en"));
+  });
+
+  it("queues a code-only ticket when the ticket step throws", async () => {
+    const llm = fakeLlmClient({
+      chat: scriptedChat("Thank you.", {
+        symptoms: ["compressor tripped"],
+        customer_language: "en",
+      }),
+      structured: () => {
+        throw new Error("ticket model unavailable");
+      },
+    });
+
+    const result = await handleInbound(
+      "case-ticket-down",
+      LOTUS,
+      { type: "text", text: "The compressor has tripped" },
+      deps(llm),
+    );
+
+    expect(result.envelope).not.toBeNull();
+    expect(result.envelope?.ticket.status).toBe("needs_info");
+    expect(result.envelope?.ticket.missing_info).toContain("automatic summary unavailable");
+    expect(result.envelope?.ticket.original_messages).toContain("The compressor has tripped");
+    expect(result.state.aiUnavailable).toBe(true);
+  });
+});
+
+describe("an unverified sender", () => {
+  const UNKNOWN = "+971500009999";
+
+  /** Everything such a sender can actually give us, in one turn. */
+  function toldUsEverything(reply: string) {
+    return (_options: unknown, call: number) => {
+      if (call === 0) return { text: null, toolCalls: [{ name: "get_sender_profile", args: {} }] };
+      if (call === 1) {
+        return {
+          text: null,
+          toolCalls: [
+            {
+              name: "update_case",
+              args: {
+                stated_contact_name: "Rami Haddad",
+                stated_company: "Cedar Grill",
+                stated_site: "Al Barsha branch",
+                machine_description: "split AC, dining area",
+                symptoms: ["stopped cooling"],
+                customer_language: "en",
+              },
+            },
+          ],
+        };
+      }
+      return { text: reply, toolCalls: [] };
+    };
+  }
+
+  it("can finish a ticket without a serial we could never check", async () => {
+    const llm = fakeLlmClient({
+      chat: toldUsEverything("Thank you, I have logged your request for our service team."),
+      structured: () => ticketDraft(),
+    });
+
+    const result = await handleInbound(
+      "case-unverified",
+      UNKNOWN,
+      { type: "text", text: "The split AC in the dining area stopped cooling" },
+      deps(llm),
+    );
+
+    const ticket = result.envelope?.ticket;
+    expect(ticket?.missing_info).toEqual([]);
+    expect(ticket?.status).toBe("pending_dispatcher_review");
+    expect(ticket?.customer_verified).toBe(false);
+    expect(ticket?.machine_serial).toBeNull();
+    expect(ticket?.machine_match).toBe("unknown");
+    // What they told us about the machine is on the ticket, as theirs.
+    expect(ticket?.notes_for_dispatcher).toContain(
+      "Machine as described by sender: split AC, dining area",
+    );
+
+    const dispatcher = {
+      config,
+      queue,
+      outbox,
+      caseStore,
+      llm,
+      logger: createNullLogger(),
+      now: () => new Date(OPEN_HOURS),
+    };
+    const slot = { date: "2026-12-09", windowFrom: "10:00", windowTo: "12:00", dispatcherName: "Mina" };
+
+    // Finishing the ticket does not skip the call-back: that is the whole
+    // reason an unverified ticket is allowed to finish at all.
+    await expect(
+      approveVisit(result.envelope?.ticket_id ?? "", slot, dispatcher),
+    ).rejects.toThrow(/unverified number/);
+
+    const approved = await approveVisit(
+      result.envelope?.ticket_id ?? "",
+      { ...slot, calledBackToVerify: true },
+      dispatcher,
+    );
+    expect(approved.envelope.dispatcher_state).toBe("approved");
+  });
+
+  it("tells a complete case it is logged, and asks for no serial", async () => {
+    // The model does what it did on the live run: asks again for a serial
+    // even though there is nothing left to ask for.
+    const llm = fakeLlmClient({
+      chat: toldUsEverything("Thank you. Could you send the serial number or a photo of the nameplate?"),
+      structured: () => ticketDraft(),
+    });
+
+    const result = await handleInbound(
+      "case-complete-unverified",
+      UNKNOWN,
+      { type: "text", text: "The split AC in the dining area stopped cooling" },
+      deps(llm),
+    );
+
+    expect(result.envelope?.ticket.status).toBe("pending_dispatcher_review");
+
+    const sent = result.replies[0]?.text ?? "";
+    expect(sent).toBe(fallbackMessage("logged_unverified", "en"));
+    expect(sent).toContain("call you back on this number to confirm the details");
+    expect(sent).not.toContain("serial");
+    expect(sent).not.toContain("nameplate");
+    expect(result.replies[0]?.fallback).toBe("logged_unverified");
+  });
+
+  it("replaces a 'logged' reply that leaves out the call-back they are owed", async () => {
+    const llm = fakeLlmClient({
+      // True, and not the thing that will actually happen to them next.
+      chat: toldUsEverything("Thank you, your request has been logged for our service team."),
+      structured: () => ticketDraft(),
+    });
+
+    const result = await handleInbound(
+      "case-complete-no-callback",
+      UNKNOWN,
+      { type: "text", text: "The split AC in the dining area stopped cooling" },
+      deps(llm),
+    );
+
+    expect(result.replies[0]?.fallback).toBe("logged_unverified");
+    expect(result.replies[0]?.text).toContain("call you back on this number");
+  });
+
+  it("leaves a complete case alone when the model already said it", async () => {
+    const llm = fakeLlmClient({
+      chat: toldUsEverything(
+        "Thank you, your request has been logged. A colleague will call you back on this number to confirm the details.",
+      ),
+      structured: () => ticketDraft(),
+    });
+
+    const result = await handleInbound(
+      "case-complete-said",
+      UNKNOWN,
+      { type: "text", text: "The split AC in the dining area stopped cooling" },
+      deps(llm),
+    );
+
+    expect(result.replies[0]?.fallback).toBeNull();
+    expect(result.replies[0]?.text).toContain("call you back on this number");
+  });
+
+  it("takes the machine description from the ticket step when the conversation missed it", async () => {
+    const llm = fakeLlmClient({
+      chat: (_options, call) => {
+        if (call === 0) return { text: null, toolCalls: [{ name: "get_sender_profile", args: {} }] };
+        if (call === 1) {
+          return {
+            text: null,
+            toolCalls: [
+              {
+                name: "update_case",
+                args: {
+                  stated_contact_name: "Rami Haddad",
+                  stated_company: "Cedar Grill",
+                  stated_site: "Al Barsha branch",
+                  // The one thing it forgot.
+                  symptoms: ["stopped cooling"],
+                  customer_language: "en",
+                },
+              },
+            ],
+          };
+        }
+        return { text: "Thank you.", toolCalls: [] };
+      },
+      structured: () => ticketDraft({ machine_description_en: "split AC, dining area" }),
+    });
+
+    const result = await handleInbound(
+      "case-recovered",
+      UNKNOWN,
+      { type: "text", text: "The split AC in the dining area stopped cooling" },
+      deps(llm),
+    );
+
+    expect(result.state.facts.machineDescription).toBe("split AC, dining area");
+    const ticket = result.envelope?.ticket;
+    expect(ticket?.missing_info).toEqual([]);
+    expect(ticket?.status).toBe("pending_dispatcher_review");
+    expect(ticket?.customer_verified).toBe(false);
+    expect(ticket?.notes_for_dispatcher).toContain(
+      "Machine as described by sender: split AC, dining area",
+    );
+
+    await expect(
+      approveVisit(
+        result.envelope?.ticket_id ?? "",
+        { date: "2026-12-09", windowFrom: "10:00", windowTo: "12:00", dispatcherName: "Mina" },
+        { config, queue, outbox, caseStore, llm, logger: createNullLogger(), now: () => new Date(OPEN_HOURS) },
+      ),
+    ).rejects.toThrow(/unverified number/);
+  });
+
+  it("refuses a description the customer's own words do not support", async () => {
+    const llm = fakeLlmClient({
+      chat: (_options, call) => {
+        if (call === 0) return { text: null, toolCalls: [{ name: "get_sender_profile", args: {} }] };
+        if (call === 1) {
+          return {
+            text: null,
+            toolCalls: [
+              { name: "update_case", args: { symptoms: ["stopped cooling"], customer_language: "en" } },
+            ],
+          };
+        }
+        return { text: "Thank you.", toolCalls: [] };
+      },
+      structured: () => ticketDraft({ machine_description_en: "cold room, loading bay" }),
+    });
+
+    const result = await handleInbound(
+      "case-unsupported",
+      UNKNOWN,
+      { type: "text", text: "It stopped cooling" },
+      deps(llm),
+    );
+
+    expect(result.state.facts.machineDescription).toBeNull();
+    expect(result.envelope?.ticket.missing_info).toContain(
+      "machine not described (type and location)",
+    );
+  });
+
+  it("still asks for what it is missing", async () => {
+    const llm = fakeLlmClient({
+      chat: (_options, call) => {
+        if (call === 0) return { text: null, toolCalls: [{ name: "get_sender_profile", args: {} }] };
+        if (call === 1) {
+          return {
+            text: null,
+            toolCalls: [
+              { name: "update_case", args: { symptoms: ["stopped cooling"], customer_language: "en" } },
+            ],
+          };
+        }
+        return { text: "Thank you. Could you tell me more?", toolCalls: [] };
+      },
+      structured: () => ticketDraft(),
+    });
+
+    const result = await handleInbound(
+      "case-unverified-thin",
+      UNKNOWN,
+      { type: "text", text: "It stopped cooling" },
+      deps(llm),
+    );
+
+    const missing = result.envelope?.ticket.missing_info ?? [];
+    expect(missing).toContain("contact name not provided");
+    expect(missing).toContain("machine not described (type and location)");
+    expect(result.envelope?.ticket.status).toBe("needs_info");
+  });
+});
+
+describe("a verified case that is complete", () => {
+  it("is told it is logged, with no call-back promise we did not make", async () => {
+    const llm = fakeLlmClient({
+      chat: scriptedChat("Thank you.", {
+        symptoms: ["not cooling"],
+        machine_serial: "SPL-HD-4411",
+        machine_source: "customer_stated",
+        urgency_suggested: "P3",
+        customer_language: "en",
+      }),
+      structured: () => ticketDraft(),
+    });
+
+    const result = await handleInbound(
+      "case-complete-verified",
+      "+971500000101",
+      { type: "text", text: "The reception AC SPL-HD-4411 is not cooling" },
+      deps(llm),
+    );
+
+    expect(result.envelope?.ticket.status).toBe("pending_dispatcher_review");
+    expect(result.replies[0]?.text).toBe(fallbackMessage("safe_generic_ack", "en"));
+    expect(result.replies[0]?.text).toContain("confirm the details");
+    expect(result.replies[0]?.text).not.toContain("arrange the visit");
+  });
+});
+
+describe("a reply that says the request is logged while it is not", () => {
+  it("is regenerated, then replaced outright rather than contradicted", async () => {
+    const insists = "Your request has been logged and the team will contact you. Which machine is it?";
+    const llm = fakeLlmClient({
+      chat: (_options, call) => {
+        if (call === 0) return { text: null, toolCalls: [{ name: "get_sender_profile", args: {} }] };
+        if (call === 1) {
+          return {
+            text: null,
+            toolCalls: [
+              { name: "update_case", args: { symptoms: ["not cooling"], customer_language: "en" } },
+            ],
+          };
+        }
+        return { text: insists, toolCalls: [] };
+      },
+      structured: () => ticketDraft(),
+    });
+
+    const result = await handleInbound(
+      "case-logged",
+      "+971500000101",
+      { type: "text", text: "The AC is not cooling" },
+      deps(llm),
+    );
+
+    // Asked to drop the claim once, and it did not.
+    expect(llm.chatCalls).toBe(4);
+    expect(result.envelope?.ticket.status).toBe("needs_info");
+
+    const sent = result.replies[0]?.text ?? "";
+    expect(sent).not.toContain("logged");
+    expect(sent).not.toContain("team will contact you");
+    // Replaced, not appended to: none of the old sentence survives.
+    expect(sent).not.toContain("Your request");
+    expect(sent).toContain("?");
+    expect(sent).toContain("Which one is it:");
+  });
+});
+
+describe("which machine it is", () => {
+  /** Sandstone Bakery: a split AC on the shop floor and one in the kitchen. */
+  const BAKERY = "+971500000102";
+
+  it("stays unknown when two machines fit, asks which, and blocks approval", async () => {
+    const llm = fakeLlmClient({
+      chat: scriptedChat("Thank you, I have noted the fault.", {
+        symptoms: ["AC not cooling"],
+        machine_description: "the AC",
+        customer_language: "en",
+      }),
+      structured: () => ticketDraft(),
+    });
+
+    const result = await handleInbound(
+      "case-which",
+      BAKERY,
+      { type: "text", text: "The AC isn't cooling" },
+      deps(llm),
+    );
+
+    const ticket = result.envelope?.ticket;
+    expect(ticket?.machine_serial).toBeNull();
+    expect(ticket?.machine_match).toBe("unknown");
+    expect(ticket?.missing_info.join(" ")).toContain("machine");
+    expect(ticket?.status).toBe("needs_info");
+
+    // The question names the machines the way the records do, not by serial.
+    const sent = result.replies[0]?.text ?? "";
+    expect(sent).toContain("the Split AC at Shop floor");
+    expect(sent).toContain("the Split AC at Kitchen / oven area");
+    expect(sent).not.toContain("SPL-SB-");
+
+    await expect(
+      approveVisit(
+        result.envelope?.ticket_id ?? "",
+        { date: "2026-12-09", windowFrom: "10:00", windowTo: "12:00", dispatcherName: "Mina" },
+        { config, queue, outbox, caseStore, llm, logger: createNullLogger(), now: () => new Date(OPEN_HOURS) },
+      ),
+    ).rejects.toThrow(/missing information/);
+  });
+
+  it("confirms the one the customer picks when asked", async () => {
+    const first = fakeLlmClient({
+      chat: scriptedChat("Thank you, I have noted the fault.", {
+        symptoms: ["AC not cooling"],
+        machine_description: "the AC",
+        customer_language: "en",
+      }),
+      structured: () => ticketDraft(),
+    });
+    await handleInbound(
+      "case-picked",
+      BAKERY,
+      { type: "text", text: "The AC isn't cooling" },
+      deps(first),
+    );
+
+    const second = fakeLlmClient({
+      chat: scriptedChat("Thank you, I have the kitchen unit.", {
+        machine_serial: "SPL-SB-1289",
+        machine_source: "customer_chose_from_list",
+      }),
+      structured: () => ticketDraft(),
+    });
+    const result = await handleInbound(
+      "case-picked",
+      BAKERY,
+      { type: "text", text: "the kitchen one" },
+      deps(second),
+    );
+
+    expect(result.state.facts.serial).toBe("SPL-SB-1289");
+    expect(result.envelope?.ticket.machine_serial).toBe("SPL-SB-1289");
+    expect(result.envelope?.ticket.machine_match).toBe("confirmed_by_customer");
+  });
+
+  it("refuses a confirmation the model claims with nothing behind it", async () => {
+    const llm = fakeLlmClient({
+      chat: scriptedChat("Thank you, I have noted the fault.", {
+        symptoms: ["AC not cooling"],
+        machine_serial: "SPL-SB-1288",
+        machine_source: "customer_stated",
+        customer_language: "en",
+      }),
+      structured: () => ticketDraft(),
+    });
+
+    const result = await handleInbound(
+      "case-claimed",
+      BAKERY,
+      { type: "text", text: "The AC isn't cooling" },
+      deps(llm),
+    );
+
+    const ticket = result.envelope?.ticket;
+    // The serial is kept - it may well be right - but not as a confirmation.
+    expect(ticket?.machine_serial).toBe("SPL-SB-1288");
+    expect(ticket?.machine_match).toBe("inferred_needs_confirmation");
+    expect(ticket?.missing_info.join(" ")).toContain("not confirmed");
+    expect(ticket?.status).toBe("needs_info");
+    expect(ticket?.notes_for_dispatcher).toContain(
+      "Machine not yet confirmed by the customer (likely SPL-SB-1288",
+    );
+    // No internal names in anything a dispatcher reads.
+    expect(ticket?.notes_for_dispatcher).not.toContain("inferred_needs_confirmation");
+    expect(ticket?.notes_for_dispatcher).not.toContain("customer_stated");
+  });
+
+  it("infers a single matching machine but still asks the customer to confirm", async () => {
+    const llm = fakeLlmClient({
+      chat: scriptedChat("Thank you, I have noted the fault.", {
+        symptoms: ["cold room not holding temperature"],
+        machine_description: "our cold room",
+        customer_language: "en",
+      }),
+      structured: () => ticketDraft(),
+    });
+
+    // Blue Dune Cold Storage has exactly one machine on record.
+    const result = await handleInbound(
+      "case-only-one",
+      "+971500000108",
+      { type: "text", text: "Our cold room is not holding temperature" },
+      deps(llm),
+    );
+
+    const ticket = result.envelope?.ticket;
+    expect(ticket?.machine_serial).toBe("CR-BD-9001");
+    expect(ticket?.machine_match).toBe("inferred_needs_confirmation");
+    expect(ticket?.status).toBe("needs_info");
+    expect(result.replies[0]?.text).toContain("is it the Cold-room condensing unit at Chamber 1");
+  });
+});
+
+describe("acknowledging a time the customer asked for", () => {
+  it("appends the fixed sentence, once, when the reply does not say it", async () => {
+    const llm = fakeLlmClient({
+      chat: scriptedChat("Thank you. Which machine is it?", {
+        symptoms: ["not cooling"],
+        requested_time: "can someone come this afternoon",
+        customer_language: "en",
+      }),
+      structured: () => ticketDraft(),
+    });
+
+    const result = await handleInbound(
+      "case-ack",
+      "+971500000101",
+      { type: "text", text: "Not cooling, can someone come this afternoon?" },
+      deps(llm),
+    );
+
+    const reply = result.replies[0]?.text ?? "";
+    const note = fallbackMessage("requested_time_passed_on", "en");
+    expect(reply).toContain(note);
+    expect(reply.split(note).length - 1).toBe(1);
+    // Appended, not substituted: the model's own answer is still there.
+    expect(reply).toContain("Which machine is it?");
+    // And it says what it must without naming the time back to them.
+    expect(note).toContain("not confirmed yet");
+    expect(note).not.toContain("afternoon");
+  });
+
+  it("leaves a reply that already acknowledges it alone", async () => {
+    const llm = fakeLlmClient({
+      chat: scriptedChat(
+        "Thank you. Your requested time has been passed to our dispatcher and is not agreed yet. Which machine is it?",
+        {
+          symptoms: ["not cooling"],
+          requested_time: "can someone come this afternoon",
+          customer_language: "en",
+        },
+      ),
+      structured: () => ticketDraft(),
+    });
+
+    const result = await handleInbound(
+      "case-ack-already",
+      "+971500000101",
+      { type: "text", text: "Not cooling, can someone come this afternoon?" },
+      deps(llm),
+    );
+
+    expect(result.replies[0]?.text).not.toContain(
+      fallbackMessage("requested_time_passed_on", "en"),
+    );
+  });
+
+  it("does not repeat itself on the next turn, when the time is no longer new", async () => {
+    const llm = fakeLlmClient({
+      chat: scriptedChat("Thank you. Which machine is it?", {
+        symptoms: ["not cooling"],
+        requested_time: "can someone come this afternoon",
+        customer_language: "en",
+      }),
+      structured: () => ticketDraft(),
+    });
+
+    await handleInbound(
+      "case-ack-twice",
+      "+971500000101",
+      { type: "text", text: "Not cooling, can someone come this afternoon?" },
+      deps(llm),
+    );
+    const second = await handleInbound(
+      "case-ack-twice",
+      "+971500000101",
+      { type: "text", text: "It is the one in the back room" },
+      deps(llm),
+    );
+
+    expect(second.replies[0]?.text).not.toContain(
+      fallbackMessage("requested_time_passed_on", "en"),
+    );
+  });
+});
+
 describe("a photo replayed to the customer who sent it", () => {
   it("shows their caption, not the English description of their own photo", async () => {
     const llm = fakeLlmClient({
@@ -912,7 +1675,285 @@ describe("a photo replayed to the customer who sent it", () => {
     // people who need it.
     expect(mine[0]?.attachment).toEqual({ kind: "image", path: "screen.png" });
     expect(result.state.attachments[0]?.description_en).toContain("Airforge SC55");
-    expect(result.state.originalMessages.join("\n")).toContain("Airforge SC55");
+  });
+
+  it("keeps only the customer's own words in the ticket's original_messages", async () => {
+    const llm = fakeLlmClient({
+      chat: scriptedChat("شکریہ۔", { symptoms: ["compressor tripped"], customer_language: "ur" }),
+      structured: (_options: unknown, call: number) =>
+        call === 0
+          ? {
+              readable: true,
+              image_kind: "controller_screen",
+              serial_number: "SC-LT-51231",
+              brand: "Airforge",
+              model: "SC55",
+              equipment_type: "chiller",
+              error_codes: ["A12"],
+              status_text: "TRIPPED",
+              readings: [],
+              description_en: "An Airforge SC55 controller showing alarm A12.",
+              unreadable_reason: null,
+            }
+          : ticketDraft(),
+    });
+
+    const result = await handleInbound(
+      "case-original",
+      "+971500000101",
+      {
+        type: "image",
+        fileName: "screen.png",
+        bytes: new Uint8Array([1, 2, 3]),
+        caption: "ہمارا ایئر کمپریسر بند ہو گیا ہے",
+      },
+      deps(llm),
+    );
+
+    expect(result.state.originalMessages).toEqual(["ہمارا ایئر کمپریسر بند ہو گیا ہے"]);
+    expect(result.envelope?.ticket.original_messages).toEqual([
+      "ہمارا ایئر کمپریسر بند ہو گیا ہے",
+    ]);
+    // The description is on the attachment, where its author is clear.
+    expect(result.envelope?.ticket.attachments[0]?.description_en).toContain("Airforge SC55");
+  });
+
+  it("marks a voice note as spoken and keeps the customer's own language", async () => {
+    const llm = fakeLlmClient({
+      chat: scriptedChat("شکریہ۔", { symptoms: ["compressor stopped"], customer_language: "ur" }),
+      structured: (_options: unknown, call: number) =>
+        call === 0
+          ? {
+              is_clear: true,
+              language: "ur",
+              transcript_original: "کمپریسر بند ہے",
+              transcript_en: "The compressor has stopped",
+              unclear_reason: null,
+            }
+          : ticketDraft(),
+    });
+
+    const result = await handleInbound(
+      "case-voice-original",
+      "+971500000101",
+      { type: "voice", fileName: "note.m4a", bytes: new Uint8Array([1, 2, 3]) },
+      deps(llm),
+    );
+
+    expect(result.state.originalMessages).toEqual(["[voice note] کمپریسر بند ہے"]);
+    // The English translation belongs to the attachment, not to the customer.
+    expect(result.state.originalMessages.join(" ")).not.toContain("The compressor has stopped");
+    expect(result.state.attachments[0]?.transcript_en).toBe("The compressor has stopped");
+  });
+
+  it("does not print the transcript under the customer's own voice note", async () => {
+    const llm = fakeLlmClient({
+      chat: scriptedChat("\u0634\u06A9\u0631\u06CC\u0627\u06D4", { symptoms: ["compressor stopped"], customer_language: "ur" }),
+      structured: (_options: unknown, call: number) =>
+        call === 0
+          ? {
+              is_clear: true,
+              language: "ur",
+              transcript_original: "\u06A9\u0645\u067E\u0631\u06CC\u0633\u0631 \u0628\u0646\u062F \u06C1\u06D2",
+              transcript_en: "The compressor has stopped",
+              unclear_reason: null,
+            }
+          : ticketDraft(),
+    });
+
+    const result = await handleInbound(
+      "case-voice-bubble",
+      "+971500000101",
+      { type: "voice", fileName: "note.m4a", bytes: new Uint8Array([1, 2, 3]), caption: "Photos to follow" },
+      deps(llm),
+    );
+
+    // The bubble replays the recording plus whatever they typed beside it.
+    // Our reading of the audio is not something they wrote.
+    expect(result.state.inbox[0]?.text).toBe("Photos to follow");
+    expect(result.state.inbox[0]?.file).toBe("note.m4a");
+    expect(result.state.inbox[0]?.text).not.toContain("\u06A9\u0645\u067E\u0631\u06CC\u0633\u0631");
+    // Still on the ticket, where it is attributed to the voice note.
+    expect(result.state.originalMessages.join(" ")).toContain("\u06A9\u0645\u067E\u0631\u06CC\u0633\u0631 \u0628\u0646\u062F \u06C1\u06D2");
+  });
+
+  it("answers a voice note in the spoken language even when the transcript came back in roman letters", async () => {
+    const llm = fakeLlmClient({
+      chat: scriptedChat("\u0927\u0928\u094D\u092F\u0935\u093E\u0926\u0964", { symptoms: ["compressor stopped"], customer_language: "hi" }),
+      structured: (_options: unknown, call: number) =>
+        call === 0
+          ? {
+              is_clear: true,
+              language: "hi",
+              // The transcribe prompt asks for Devanagari; this is the model
+              // ignoring it, and the reply language must survive that.
+              transcript_original: "compressor band ho gaya hai",
+              transcript_en: "The compressor has stopped",
+              unclear_reason: null,
+            }
+          : ticketDraft(),
+    });
+
+    const result = await handleInbound(
+      "case-voice-roman",
+      "+971500000101",
+      { type: "voice", fileName: "note.m4a", bytes: new Uint8Array([1, 2, 3]) },
+      deps(llm),
+    );
+
+    expect(result.state.replyLanguage).toBe("hi");
+  });
+});
+
+describe("what the dispatcher is told about the machine", () => {
+  it("keeps a refused claim out of the notes and in the run log", async () => {
+    const logger = createNullLogger();
+    const llm = fakeLlmClient({
+      chat: scriptedChat("Thank you, noted.", {
+        // Nobody offered a list this turn, so this claim cannot stand.
+        machine_serial: "SPL-SB-1289",
+        machine_source: "customer_chose_from_list",
+        symptoms: ["kitchen AC not cooling"],
+        urgency_suggested: "P3",
+        urgency_reason: "Reduced cooling.",
+        customer_language: "en",
+      }),
+      structured: () => ticketDraft(),
+    });
+
+    const result = await handleInbound(
+      "case-refused-claim",
+      "+971500000102",
+      { type: "text", text: "The kitchen AC is not cooling" },
+      { ...deps(llm), logger },
+    );
+
+    const notes = result.envelope?.ticket.notes_for_dispatcher ?? "";
+    expect(result.envelope?.ticket.machine_match).toBe("inferred_needs_confirmation");
+    expect(notes).not.toContain("assistant offered");
+    expect(notes).not.toContain("Recorded as not confirmed");
+    expect(notes).toContain("Machine not yet confirmed by the customer");
+    // Still auditable, just not on the ticket.
+    const refused = logger
+      .read()
+      .filter((entry) => entry.event === "tool_claim_refused")
+      .map((entry) => (entry.refused as string[]).join(" "))
+      .join(" ");
+    expect(refused).toContain("Recorded as not confirmed");
+  });
+
+  it("says confirmed on the turn the customer confirms, with nothing left over", async () => {
+    const describing = fakeLlmClient({
+      chat: scriptedChat("Thank you.", {
+        machine_description: "the cold room in chamber 1",
+        symptoms: ["cold room not cooling"],
+        urgency_suggested: "P2",
+        urgency_reason: "Stock at risk.",
+        customer_language: "en",
+      }),
+      structured: () => ticketDraft(),
+    });
+
+    const first = await handleInbound(
+      "case-confirm-later",
+      "+971500000108",
+      { type: "text", text: "The cold room in chamber 1 is not cooling" },
+      deps(describing),
+    );
+    expect(first.envelope?.ticket.notes_for_dispatcher).toContain("Machine not yet confirmed");
+
+    // The question was asked, so the answer is a choice we can accept.
+    const confirming = fakeLlmClient({
+      chat: scriptedChat("Thank you, confirmed.", {
+        machine_serial: "CR-BD-9001",
+        machine_source: "customer_chose_from_list",
+        customer_language: "en",
+      }),
+      structured: () => ticketDraft(),
+    });
+    const second = await handleInbound(
+      "case-confirm-later",
+      "+971500000108",
+      { type: "text", text: "Yes, that is the one" },
+      deps(confirming),
+    );
+
+    const notes = second.envelope?.ticket.notes_for_dispatcher ?? "";
+    expect(second.envelope?.ticket.machine_match).toBe("confirmed_by_customer");
+    expect(notes).toContain("Machine confirmed by the customer (CR-BD-9001");
+    // The earlier turn's doubt does not outlive the confirmation.
+    expect(notes).not.toContain("not yet confirmed");
+    expect(notes).not.toContain("not confirmed by the customer");
+  });
+});
+
+describe("a reply that says the job is done while it is not", () => {
+  /** C-1008 has exactly one cold room, so the machine is inferred, not known. */
+  function hindiCase(reply: string) {
+    return fakeLlmClient({
+      chat: (_options: unknown, call: number) => {
+        if (call === 0) {
+          return { text: null, toolCalls: [{ name: "get_sender_profile", args: {} }] };
+        }
+        if (call === 1) {
+          return {
+            text: null,
+            toolCalls: [
+              {
+                name: "update_case",
+                args: {
+                  machine_description: "चैंबर 1 cold room",
+                  symptoms: ["cold room ठंडा नहीं कर रहा"],
+                  urgency_suggested: "P1",
+                  urgency_reason: "Cold room not cooling, stock at risk",
+                  customer_language: "hi",
+                },
+              },
+            ],
+          };
+        }
+        // The same claim again on the rewrite: the model was asked to drop it
+        // and did not, which is the case this rule exists for.
+        return { text: reply, toolCalls: [] };
+      },
+      structured: () => ticketDraft(),
+    });
+  }
+
+  it("replaces a Hindi 'it has been sent to the team' with the question", async () => {
+    const claim =
+      "नमस्ते! आपकी यह जानकारी सर्विस टीम को भेज दी गई है।";
+    const result = await handleInbound(
+      "case-hi-logged",
+      "+971500000108",
+      { type: "text", text: "चैंबर 1 का cold room cooling नहीं कर रहा।" },
+      deps(hindiCase(claim)),
+    );
+
+    const sent = result.replies[0];
+    expect(result.state.facts.machineMatch).toBe("inferred_needs_confirmation");
+    expect(sent?.fallback).toBe("confirm_machine");
+    // The claim is gone, not merely followed by a question.
+    expect(sent?.text).not.toContain("भेज दी गई");
+    expect(sent?.text).toContain("क्या यह");
+  });
+
+  it("asks about the machine in the customer's language, not in ours", async () => {
+    const claim =
+      "नमस्ते! आपकी यह जानकारी सर्विस टीम को भेज दी गई है।";
+    const result = await handleInbound(
+      "case-hi-machine-words",
+      "+971500000108",
+      { type: "text", text: "चैंबर 1 का cold room cooling नहीं कर रहा।" },
+      deps(hindiCase(claim)),
+    );
+
+    const sent = result.replies[0]?.text ?? "";
+    // The register's English type never reaches a Hindi message; the place
+    // the customer knows the unit by does.
+    expect(sent).not.toContain("Cold-room condensing unit");
+    expect(sent).toContain("वाली यूनिट");
+    expect(sent).toContain("Chamber 1");
   });
 });
 
