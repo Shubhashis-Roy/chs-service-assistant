@@ -1,237 +1,307 @@
 # CHS service desk — take-home (AIL-2611)
 
-Two things in one project:
+**Part A** — a WhatsApp-style assistant that takes a customer's message in any
+language (text, voice note or photo), asks only what is missing, and drafts an
+English ticket; a human dispatcher is the only one who can confirm a visit.
+**Part B** — a morning triage over a night of billing-meter flags: it groups
+them by likely cause, prices the money at risk, and drafts work orders for a
+human to approve, edit or reject.
 
-- **Part A** — a WhatsApp-style assistant that takes a customer's message (any
-  language, text, voice note or photo), asks only what is missing, and creates
-  an English ticket for the technicians. A human dispatcher reviews every
-  ticket and is the only one who can confirm a visit time.
-- **Part B** — a "morning triage" over a night of billing-meter flags: groups
-  them by likely root cause, prices the money at risk, and drafts work orders
-  that a human approves, edits or rejects.
+All data is synthetic. `sample_data/` is the supplied pack, untouched.
 
-All data in `sample_data/` is synthetic and was supplied with the test.
-
-> Status: Part A core logic is built (conversation, tools, guardrails, ticket,
-> queue, dispatcher, scenario runner). The web pages and Part B are not.
-
-## Setup
+## 1. Quick start (no API key)
 
 ```bash
 npm install
-cp .env.example .env     # add your Gemini key, or set LLM_MODE=replay
-npm run check:llm        # one tiny call: prints the model's reply
-npm test
-npm run dev              # http://localhost:3000
+cp .env.example .env            # then set LLM_MODE=replay; leave the key blank
+npm test                        # 420 tests, both parts, provider mocked
+LLM_MODE=replay npm run triage  # Part B over sample_data/partB, no network
+npm run dev                     # http://localhost:3000 → /chat /dispatcher /review
 ```
 
-## Environment variables
+Five commands, and that is the whole of Part B.
 
-| Variable | Required | What it does |
-|---|---|---|
-| `GEMINI_API_KEY` | unless `LLM_MODE=replay` | Google AI Studio key |
-| `GEMINI_MODEL` | no (default `gemini-3.5-flash-lite`) | Model used by every step unless overridden |
-| `GEMINI_FALLBACK_MODEL` | no | Tried once when a step is unavailable or out of quota |
-| `MODEL_TRANSCRIBE` `MODEL_VISION` `MODEL_CHAT` `MODEL_TICKET` `MODEL_TRIAGE` | no | Per-step override, so one step can use a stronger model |
-| `LLM_MODE` | no (default `live`) | `live` \| `record` \| `replay` |
-| `LLM_TIMEOUT_MS` | no (default `60000`) | Per-call timeout |
-| `LLM_MAX_RETRIES` | no (default `3`) | Retries for transient failures |
-| `LLM_MAX_RPM` | no (default `14`) | Client-side requests/minute cap |
-| `CHS_NOW` | only for `record`/`replay` | Freezes "now" (ISO 8601), e.g. `2026-12-07T09:30:00+04:00` |
-
-`record` saves every request and response under `recordings/`; `replay` serves
-them back, so the project can be run without an API key or network.
+**Part A needs a key.** `npm run scenarios` is not in the five above because
+there are no Part A recordings in this repo — only Part B's. Without a key,
+Part A still runs end to end, but every reply is the fixed "I cannot process
+this automatically, a colleague will follow up" message, which demonstrates
+the AI-is-down path rather than the assistant. To see the real thing, put a
+Gemini key in `.env`, set `LLM_MODE=live`, and run `npm run scenarios`
+(section 4). To make Part A replayable for the next reader, record it once:
 
 ```bash
-LLM_MODE=record npm run llm:smoke   # creates recordings/
-LLM_MODE=replay npm run llm:smoke   # same output, no network, no key
-```
-
-## Running Part A
-
-The scenario runner drives whole conversations the way a reviewer would.
-
-```bash
-# live, against the API, on the seven supplied scenarios
-npm run scenarios
-
-# one scenario only, and type the customer's follow-up answers yourself
-npm run scenarios -- --only S3 --interactive
-
-# any other file with the same shape works - nothing is hard-coded
-npm run scenarios -- path/to/your_scenarios.json
-```
-
-It prints every assistant reply, the final ticket JSON, and the run log path.
-
-Follow-up answers can be scripted in `scenarios/answers.json`
-(`{"S2": ["answer 1", "answer 2"]}`). The file ships with empty arrays on
-purpose: the answers depend on what the voice notes actually say, so they are
-for you to fill in rather than for the repo to guess.
-
-### Without an API key (replay)
-
-`recordings/` is committed, so the whole of Part A runs with no key and no
-network. `now` is part of the conversation prompt and therefore part of the
-recording key, so record and replay both need the clock pinned to the same
-instant:
-
-```bash
-# record once, with a key
 CHS_NOW=2026-12-07T09:30:00+04:00 LLM_MODE=record npm run scenarios
-
-# replay, no key, no network
-CHS_NOW=2026-12-07T09:30:00+04:00 LLM_MODE=replay npm run scenarios
 ```
 
-### The dispatcher step
+The home page shows which mode the server is in, the model, "now", and whether
+the dispatcher desk is open.
 
-Tickets land in `data/queue.json` as `pending`. Only
-`src/core/partA/dispatcher.ts` may confirm a visit time to a customer:
-`approveVisit(ticketId, { date, windowFrom, windowTo, dispatcherName })`,
-and an unverified customer needs `calledBackToVerify: true` first. Every
-message a customer receives is appended to `data/outbox.jsonl` with its
-source (`assistant` or `dispatcher`).
+## 2. Modes and environment
 
-### The web app
+Three modes, set by `LLM_MODE`:
+
+- **`replay`** — serves saved responses from `recordings/`. No key, no network.
+  This is the mode for reviewing Part B.
+- **`record`** — calls the API normally and saves every request and response to
+  `recordings/`, so the run can be replayed later.
+- **`live`** — calls the API. The default, so nothing records by accident.
+
+A recording is keyed by a hash of the whole request text. Part A's conversation
+prompt contains the current Dubai time, so **`CHS_NOW` must be pinned to the
+same instant for a record run and its replays** — otherwise the key changes and
+nothing matches. Part B's prompt has no clock in it, so its replay works without
+`CHS_NOW`. Nothing enforces this; it is a habit, not a check.
+
+Every variable in `.env.example`:
+
+| Variable | Default | What it does |
+|---|---|---|
+| `GEMINI_API_KEY` | — | Google AI Studio key. Required unless `LLM_MODE=replay`. |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model for every step unless overridden below. |
+| `GEMINI_FALLBACK_MODEL` | `gemini-3.8-flash` in `.env.example`, none in code | Tried once when a step is unavailable or out of quota. Blank disables it. |
+| `MODEL_TRANSCRIBE` | `GEMINI_MODEL` | Override for the voice-note step. |
+| `MODEL_VISION` | `GEMINI_MODEL` | Override for the photo step. |
+| `MODEL_CHAT` | `GEMINI_MODEL` | Override for the conversation step. |
+| `MODEL_TICKET` | `GEMINI_MODEL` | Override for the ticket-drafting step. |
+| `MODEL_TRIAGE` | `GEMINI_MODEL` | Override for Part B's writing step. |
+| `LLM_MODE` | `live` | `live` \| `record` \| `replay`. |
+| `LLM_TIMEOUT_MS` | `60000` | Per-call timeout. |
+| `LLM_MAX_RETRIES` | `3` in code, `5` in `.env.example` | Backoff retries for transient failures (5 ≈ 0.5+1+2+4+8s). |
+| `LLM_MAX_RPM` | `14` | Client-side cap, just under the free tier's 15/min. |
+| `CHS_NOW` | real clock | Freezes "now" everywhere (desk hours, timestamps, recording keys). |
+
+## 3. Part A: the customer side
 
 ```bash
-npm run dev     # http://localhost:3000
+npm run dev                                   # /chat and /dispatcher
+npm run scenarios                             # the seven supplied scenarios
+npm run scenarios -- --only S3 --interactive  # one scenario, you type the answers
+npm run scenarios -- path/to/other.json       # any file of the same shape
 ```
 
-- **`/chat`** is the customer side, standing in for WhatsApp. Pick a sender
-  from the register or type a number that is not on it, then send text, a
-  voice note or a photo (your own file, or one of the supplied samples from
-  the **Sample files** dropdown). Replies appear as they would on a phone, in
-  the customer's language. **Show internal view** opens the side panel a
-  reviewer wants: case id, verification, reply language, turn count, ticket
-  status, guardrail blocks, the ticket JSON and the run log path. The customer
-  side of the page never shows contract level, warranty or any other
-  customer's data. The page polls every three seconds, so a confirmation sent
-  from the dispatcher page appears in the chat without a reload.
-- **`/dispatcher`** is the human review step. The queue is sorted worst first
-  (escalated, then P1 to P4, then newest of equals), with escalated and safety
-  rows highlighted. Opening a ticket shows the summary, symptoms, error codes,
-  machine and how it was matched, what is still missing, the customer's
-  requested time **verbatim** (requested, not agreed), the contract level
-  marked dispatcher-only, attachments with their transcripts, the original
-  messages and the raw JSON. Approving asks for a date, a window, your name,
-  and — for an unverified number — the "I called the customer back" tick,
-  then shows exactly what was sent to the customer and whether the
-  translation or the English version was used. Rejecting needs a reason and
-  sends the customer nothing.
+**In the browser.** `/chat` stands in for WhatsApp. Pick a sender from the
+register or type a number that is not on it, then send text, a voice note or a
+photo — your own file, or one from the **Sample files** dropdown. **Show
+internal view** opens the reviewer's panel: case id, verification, reply
+language, turn count, ticket status, guardrail blocks, the ticket JSON and the
+run log path. The customer side never shows contract level, warranty, or any
+other customer's data. The page polls every three seconds, so a confirmation
+sent from `/dispatcher` appears in the chat without a reload.
 
-Uploads are copied to `data/uploads/<caseId>/` so a ticket's
-`attachments[].file` points at something a reviewer can open. Both pages are
-thin: every route handler under `app/api/` parses the request, calls
-`src/core/partA`, and returns JSON.
+`/dispatcher` is the human step. The queue is worst first (escalated, then P1
+to P4). A ticket shows the summary, symptoms, error codes, the machine and how
+it was matched, what is still missing, the customer's requested time
+**verbatim** (requested, not agreed), the contract level marked
+dispatcher-only, attachments with their transcripts, and the raw JSON.
+Approving asks for a date, a window, your name, and — for an unverified number
+— the "I called the customer back" tick, without which `dispatcher.ts` refuses
+the approval. It then shows exactly what was sent to the customer. Rejecting
+needs a reason and sends the customer nothing.
 
-## Running Part B
+**The seven scenarios** (`sample_data/partA/scenarios_visible.json`): S1
+English, known customer, complete; S2 Arabic text, machine not named; S3 Hindi
+voice note plus a nameplate photo; S4 Urdu text plus a controller photo, with a
+requested time; S5 an unknown number, vague English; S6 a voice note that
+cannot be understood; S7 an Arabic voice note from a customer whose record says
+English. Scripted follow-up answers go in `scenarios/answers.json`; it ships
+with empty arrays because the right answers depend on what the voice notes
+actually say.
 
-_(not built yet)_ — `npm run triage` will analyse a night's flags and write
-draft work orders; `/review` is where a human approves or rejects them.
+**An unknown number** is never matched to a machine in the register — that is
+the policy, not a gap. The assistant asks for a name, company, site, the fault
+and a description of the machine, and the ticket completes with
+`customer_verified: false`. The dispatcher cannot approve it without ticking
+that they called the number back.
 
-## Tests
+**When the AI is down**, the customer gets a fixed, human-written message in
+their language saying the details cannot be processed automatically and a
+colleague will follow up. Nothing is invented, the message still goes to the
+outbox, and a code-only ticket is still created so the request reaches a human:
+losing a service request because a third-party API is down is not acceptable.
+The same guardrail that checks the model's replies also checks these fixed
+messages, so neither can promise a time, a price or a cover level.
+
+## 4. Part B: the morning triage
 
 ```bash
-npm test          # vitest, runs against src/core — no network, provider mocked
+LLM_MODE=replay npm run triage              # sample_data/partB
+npm run triage -- --dir path/to/other/night # another night's CSVs
+npm run triage -- --out somewhere/else      # write the report elsewhere
+npm run triage -- --no-ai                   # templates only, no model calls
+npm run triage -- --help
+```
+
+It reads `reading_flag.csv`, `readings_last14.csv`, `meters.csv`,
+`buildings.csv`, `building_callouts.csv` and the tariff file from the folder,
+and takes the night from the flags file. On the supplied night: 113 flag rows
+across 93 meters become 34 ranked jobs plus 3 flags that need no action.
+
+It writes `data/partB/<night>/summary.md` (what a person reads at 07:00) and
+`data/partB/<night>/triage.json` (the same report with every meter, figure,
+assumption and validator note kept), and one JSONL run log per run in `logs/`.
+`data/` and `logs/` are gitignored, so a fresh clone has neither until you run
+it.
+
+`/review` is the human step: the night's jobs ranked, with totals kept apart
+(bill held / too low / too high are three different conversations and are never
+added together), filters by owner and status, and a panel per job showing the
+meters, the assumptions, how the money was worked out, which sentences are
+facts and which are AI wording, and the draft work order. You approve, edit
+(the original is kept) or reject (a reason is required), typing your name on
+the job itself. Decisions go to `data/partB/<night>/review.json` as an
+append-only history; `triage.json` is never written to. Re-running the triage
+keeps the decisions for jobs whose id still exists.
+
+**Nothing is sent.** There is no send button and no route behind one.
+
+## 5. Design choices
+
+**Code decides, the AI writes.** In Part B every number, grouping, rule, owner,
+urgency and work-order title is plain TypeScript. The model only writes the
+explanation and the work-order wording, and a validator then checks every meter
+id, building, unit, floor, rule code and figure in its text against the facts
+it was given — tolerating `7800.5` / `7,800.50` / `AED 7,800.50`, rejecting an
+invented `MTR-X9999`, and rejecting confident wording on a job whose confidence
+is "cannot tell". A failed check gets one correction attempt with the problems
+listed; after that the job keeps the template wording and the run carries on.
+The report always says how many jobs used AI wording and how many used the
+template.
+
+**Part A's guardrails are code, not prompt text.** Every outgoing message is
+checked before the customer sees it, the machine match is decided by code
+against the case (the model only reports where a serial came from), and only
+`dispatcher.ts` can confirm a visit time.
+
+**Recordings are keyed by a hash of the request**, not by a sequence number, so
+they survive reordering and are not tied to one SDK's object shapes. The model
+is deliberately left out of the key, so switching models does not invalidate
+them. They hold a sha256 of each attached file, never the bytes, and never a
+key.
+
+**One fallback model, one attempt.** When a step comes back unavailable or out
+of quota, the stronger fallback model gets exactly one request — not another
+full retry loop. Its free tier is 20 requests a day, and a run that spent 18 of
+them on a busy-service spike is how that limit was found.
+
+**Batches that hit a busy service are retried at the end of the run**, after
+everything else and after the summary call, rather than immediately: the rest
+of the run takes minutes, which is the cheapest gap to wait out a spike. A
+daily-quota error is not retried, because it will not clear until midnight
+Pacific.
+
+## 6. What is mocked
+
+- **WhatsApp itself.** Messages arrive through `handleInbound` and leave
+  through `data/outbox.jsonl`. Nothing is delivered to a phone.
+- **Outbound messaging** for dispatcher confirmations: the message is written
+  to the outbox with its source (`assistant` or `dispatcher`), not sent.
+- **No auth and no database.** State is JSON files under `data/`
+  (`queue.json`, `conversations.json`, `outbox.jsonl`, `cases/`, `uploads/`,
+  `partB/<night>/`). Anyone who can open the page can approve a ticket; the
+  reviewer name is typed, not authenticated.
+
+## 7. Assumptions
+
+- **The emergency line.** A safety case always gets it. A **P1 also gets it
+  while the desk is closed** — a P1 means stock or life at risk, and with the
+  desk shut there is otherwise nobody to reach. P2–P4 never get it: a line
+  everybody is given is a line nobody answers. A non-safety P1 gets the number
+  *without* the "switch it off at the isolator" advice, because switching a
+  failing cold room off would destroy the stock the P1 is about.
+- **A voice note we cannot hear is not guessed at.** We say we could not hear
+  it and ask again, in the language on the customer's record (there is no
+  transcript to take a language from). A guess would put invented symptoms on a
+  ticket.
+- **An unverified sender is asked for different things** — name, company, site,
+  fault and a description of the machine, never a serial, since their equipment
+  cannot be in the register. The ticket completes as
+  `pending_dispatcher_review` with `customer_verified: false`, and an approval
+  without the call-back tick is refused — by `dispatcher.ts`, not by the form.
+- **Fixed messages exist in English, Arabic, Hindi and Urdu only.** The English
+  is mine; the Arabic, Hindi and Urdu were AI-drafted and **need a native
+  speaker's check** before any real customer sees them. A language outside
+  those four is answered in English.
+- Three smaller ones, enforced in code: desk hours are mentioned by code and
+  forbidden to the model (both saying it printed it twice); "new conversation"
+  starts a new case and erases nothing, because the dispatcher may already be
+  working on the old ticket; and what is still missing is computed by code,
+  shown to the model, and checked again after it answers.
+
+## 8. Known limits
+
+- **No Part A recordings are committed**, so Part A cannot be reviewed without
+  a key (section 1). Part B's are committed, which is why it can.
+- **Part B's replay is 19 of 34 jobs with AI wording, 15 on templates.** One
+  batch of 15 hit a run of 503s during the record run and was never recorded.
+  It is an honest picture of a bad night, but it is not a full one. That run
+  also predates the end-of-run retry, which is what would catch it today; a
+  fresh `LLM_MODE=record npm run triage` would raise the number.
+- **Editing code-written wording can invalidate Part B recordings.** The fact
+  packet quotes sentences the code built, and the recording key hashes the
+  whole request, so changing a sentence changes the key even though
+  `PROMPT_VERSION` does not move. The packet should carry the facts behind a
+  sentence rather than the rendered sentence.
+- **The AI summary paragraph spells numbers out in words** — "ten thousand one
+  hundred thirty three decimal nine five AED" — because the validator insists
+  that any figure match the data and the model avoids digits to be safe. It is
+  correct and it reads badly. The table under it is the one to trust.
+- Smaller wording quirks in `summary.md`: no thousands separators, "1 of them
+  still need action today", and a `Generated … from <path>` line that prints
+  the absolute path of the machine that ran it.
+- **The model's work-order title is kept but never used** (`ai_title_unused` in
+  `triage.json`) so every row reads the same way. It is also not fact-checked,
+  so an invented id in an unused title is recorded rather than caught.
+- `CHS_NOW` is required in practice for Part A record/replay but nothing
+  enforces it; a mismatch looks like "no recording found".
+- Only one night of Part B data was supplied, so the ranking and the money
+  model have been tested against the files in `sample_data/partB` and the unit
+  tests, and never against a second real night.
+
+## 9. Tests
+
+```bash
+npm test          # vitest, 420 tests, no network — the provider is mocked
 npm run typecheck
 npm run lint
-npm run llm:smoke # real API call: transcribes a voice note, reads a photo
+npm run check:llm # one real API call: prints the model's reply
+npm run llm:smoke # two real API calls: a voice note and a photo
 ```
 
-## Design choices
+One line per area: **config** (every variable, every refusal); **the LLM layer**
+(retry only what retrying can fix, the daily-quota stop, the one-attempt
+fallback, the rate limiter, record/replay keys, the Gemini adapter, the run
+log); **intake** (text, voice, photo, unsupported files, truncation);
+**language** (script beats the model's claim, Hindi vs Urdu, the record as last
+resort); **safety and hours** (who gets the emergency line, when the desk is
+open); **guardrails** (no time, price or cover level, in every language);
+**tools and machine matching** (what counts as confirmed); **ticket** (schema,
+missing info, status); **engine** (whole conversations, the AI-down path, the
+stall); **conversations and queue** (a new case erases nothing); **dispatcher**
+(approve needs a window and a name, an unverified number needs the call-back,
+reject sends nothing) and the **dispatcher view**; **prompts**; and for Part B
+**grouping**, **money**, **assessment**, **the triage end to end**, **the AI
+pass** (batching, validator, correction, template fallback, end-of-run retry),
+**the fact checker**, **wording**, and **review** (append-only history, no
+unsigned decision, triage.json untouched).
 
-- **All business logic lives in `src/core/`** with no Next.js imports, so the
-  same code is used by the web app, the Part B script and the tests — and
-  could be reused by a real WhatsApp webhook later.
-- **One LLM layer, one provider file.** Everything calls `llm.ts`, which speaks
-  in plain types (`ChatTurn`, `LlmFile`, `ToolDeclaration`). Only `gemini.ts`
-  imports the SDK, so the provider is swappable and recordings are not tied to
-  one SDK's object shapes.
-- **Stateless `models.generateContent`, not the stateful Interactions API.** We
-  keep the conversation ourselves, so a request fully describes itself. That is
-  what makes record/replay and the run log possible, and keeps conversation
-  history on disk here rather than on Google's servers.
-- **The model never executes anything.** Tools are passed as declarations only,
-  with the SDK's automatic function calling explicitly disabled; our code runs
-  the tool and feeds the result back.
-- **Structured output is validated, never trusted.** JSON Schema goes to the
-  model *and* to Ajv. A response that fails validation is retried once with the
-  validation error quoted back; if that fails too it raises
-  `LLMInvalidOutputError` and the output is discarded.
-- **Retry only what retrying can fix.** A per-minute 429, a 5xx or a network
-  blip backs off and retries (honouring the provider's `retryDelay` hint). A
-  daily-quota 429 fails immediately as `LLMQuotaError`, because it will not
-  clear until midnight Pacific. A client-side rate limiter keeps us under the
-  free tier's 15 requests/minute.
-- **Per-step model selection** (`transcribe`, `vision`, `chat`, `ticket`,
-  `triage`) so one step can be moved to a stronger model from `.env` alone. The
-  recording key deliberately excludes the model, so switching models does not
-  invalidate recordings.
-- **Guardrails are enforced in code**, not only in the prompt: every outgoing
-  customer message passes a checker before it is shown.
-- **Part B does its arithmetic, grouping and IDs in plain TypeScript.** The LLM
-  only writes the explanation and the work-order wording, and every meter ID
-  and number it produces is validated against the data.
-- **Storage is plain JSON files** under `data/`; logs are one JSONL file per
-  run under `logs/`, one line per LLM call (step, model, mode, duration, token
-  usage, retries, outcome). No database. No secrets or file bytes in either.
-- `sample_data/` is a copy of the supplied pack
-  (`../AIL-2611_takehome_candidate_pack/sample_data/`, left untouched as
-  the original).
+## 10. Repo layout
 
-## Assumptions
-
-Decisions the brief left open, made here and enforced in code:
-
-- **Who gets the emergency line.** A safety case always gets it, in every
-  reply, whatever the hour. Any **P1** also gets it **while the desk is
-  closed** — by our own urgency definition a P1 is "stock or life at risk",
-  and with the desk shut there is otherwise nobody that customer can reach
-  until it opens. **P2–P4 never get it**: a line everybody is given is a line
-  nobody answers. A non-safety P1 gets the number *without* the "switch the
-  equipment off at the isolator" advice, because switching a failing cold
-  room off would destroy the very stock the P1 is about.
-  (`needsEmergencyLine` in `src/core/partA/safety.ts`.)
-- **Desk hours are code's to mention, not the model's.** The conversation
-  prompt forbids mentioning whether the desk is open, and the engine appends
-  one fixed note to the same message. Both saying it produced it twice.
-- **"New conversation" starts a new case, it does not erase one.** The old
-  case file, its outbox entries and its ticket all stay: the dispatcher may
-  already be working on that ticket. (`src/core/partA/conversations.ts`.)
-- **The machine is code's to decide, not the model's.** The conversation
-  model only reports where a serial came from; `decideMatch` in
-  `src/core/partA/tools.ts` checks that claim against the case. "Confirmed by
-  the customer" needs the serial in the customer's own words, or an answer to
-  a choice we recorded having offered them; "matched from photo" needs a
-  nameplate read on this case. Two machines that both fit what they described
-  leave the machine unknown, the case in `needs_info`, and the reply asking
-  which one - by type and location, never by serial.
-- **An unverified sender is asked for different things.** Their machine can
-  never be matched to the register - that is the policy, not a gap - so
-  requiring a serial would be a loop with no exit. They are asked for a name,
-  company, site, the fault, and a description of the machine (type and
-  location); the ticket can then complete as `pending_dispatcher_review` with
-  `customer_verified: false`, and the dispatcher still has to call them back
-  before any visit is booked.
-- **A reply must ask for what is still missing.** "What is missing" is
-  computed by code, shown to the model, and checked after it answers.
-
-## What is mocked
-
-- **WhatsApp itself.** Messages go in and out through `handleInbound` and
-  `data/outbox.jsonl` instead of the WhatsApp Business API. Nothing is
-  actually delivered to a phone.
-- **The customer, machine and ticket registers** are the supplied JSON files,
-  read-only, instead of a database.
-- **Outbound messaging** for dispatcher confirmations: the message is written
-  to the outbox, not sent.
-
-## Known limits
-
-_(to fill in)_
-
-## AI-use notes
-
-_(to fill in — tools used, what the AI wrote, what I checked and changed)_
+```
+app/                 Next.js App Router: /chat, /dispatcher, /review, /api/*
+                     Thin: every route parses, calls src/core, returns JSON.
+src/core/partA/      Intake, language, safety, guardrails, tools, ticket,
+                     engine, queue, dispatcher. No Next.js imports.
+src/core/partB/      Load, group, price, assess, rank, work orders, AI text,
+                     fact checker, report, review.
+src/core/shared/     Config, the LLM client, the Gemini adapter, record/replay,
+                     rate limiter, run logger.
+scripts/             triage.ts, scenarios.ts, check-llm.ts, llm-smoke.ts
+tests/               Vitest, one file per area, provider always mocked.
+sample_data/         The supplied pack, read-only.
+scenarios/           answers.json for scripted follow-up answers.
+recordings/          Committed. Saved API responses, keyed by request hash.
+data/                Gitignored. Queue, conversations, outbox, uploads,
+                     partB/<night>/{triage.json,summary.md,review.json}.
+logs/                Gitignored. One JSONL per run, one line per LLM call.
+docs/ai-use-notes.md What the AI wrote, what I checked, and what I changed.
+```
