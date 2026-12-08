@@ -1,0 +1,347 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+import { addAiText } from "../src/core/partB/aiText.ts";
+import { renderSummary } from "../src/core/partB/report.ts";
+import { runTriage } from "../src/core/partB/triage.ts";
+import type { TriageReport } from "../src/core/partB/types.ts";
+import { createLlmClient, type LlmClient } from "../src/core/shared/llm.ts";
+import { createNullLogger } from "../src/core/shared/logger.ts";
+import type { LlmProvider, ProviderRequest, ProviderResult } from "../src/core/shared/provider.ts";
+import { testConfig } from "./helpers/fakes.ts";
+import { writeNight } from "./helpers/partB.ts";
+
+/**
+ * Step 2: the AI writing pass, with the model mocked.
+ *
+ * No test here makes a real call. What is being proved is not that the model
+ * writes well - we cannot test that - but that nothing it writes reaches the
+ * summary unless every identifier and every figure in it came from the facts,
+ * and that the run finishes with usable output whatever the model does.
+ */
+
+const NIGHT = "2026-11-26";
+
+/** Two jobs in one building: one the code is sure about, one it is not. */
+function night(): string {
+  return writeNight({
+    night: NIGHT,
+    meters: [
+      { meterId: "MTR-A0101", buildingId: "BLK-A", unit: "A-101", floor: 1, gatewayId: "GW-A1", installed: "2024-01-01", typicalKwhPerNight: 30 },
+      { meterId: "MTR-A0202", buildingId: "BLK-A", unit: "A-202", floor: 2, gatewayId: "GW-A2", installed: "2024-01-01", typicalKwhPerNight: 40 },
+    ],
+    flags: [
+      {
+        flagId: "F0001", meterId: "MTR-A0101", buildingId: "BLK-A", unit: "A-101", floor: 1,
+        rule: "T1", severity: "High", message: "Supply temperature out of range.",
+        nightsInARow: 2, firstFlaggedNight: "2026-11-25", supplyC: 120, returnC: 10, coolingKwh: 1000,
+      },
+      {
+        flagId: "F0002", meterId: "MTR-A0202", buildingId: "BLK-A", unit: "A-202", floor: 2,
+        rule: "R1", severity: "High", message: "Running total went backwards.",
+        nightsInARow: 1, firstFlaggedNight: NIGHT, supplyC: 8, returnC: 10, coolingKwh: 1500,
+      },
+    ],
+    readings: [
+      { meterId: "MTR-A0101", night: "2026-11-24", coolingKwh: 940, supplyC: 8, returnC: 10 },
+      { meterId: "MTR-A0101", night: "2026-11-25", coolingKwh: 970, supplyC: 120, returnC: 10 },
+      { meterId: "MTR-A0101", night: NIGHT, coolingKwh: 1000, supplyC: 120, returnC: 10 },
+      { meterId: "MTR-A0202", night: "2026-11-24", coolingKwh: 1920, supplyC: 8, returnC: 10 },
+      { meterId: "MTR-A0202", night: "2026-11-25", coolingKwh: 2000, supplyC: 8, returnC: 10 },
+      { meterId: "MTR-A0202", night: NIGHT, coolingKwh: 1500, supplyC: 8, returnC: 10 },
+    ],
+  });
+}
+
+function report(): TriageReport {
+  return runTriage({ dir: night(), logger: createNullLogger(), now: new Date("2026-11-26T04:00:00Z") });
+}
+
+interface Scripted extends LlmProvider {
+  calls: ProviderRequest[];
+}
+
+function scripted(handler: (request: ProviderRequest, callNo: number) => ProviderResult | Error): Scripted {
+  const calls: ProviderRequest[] = [];
+  return {
+    name: "scripted",
+    calls,
+    async generate(request) {
+      calls.push(request);
+      const outcome = handler(request, calls.length);
+      if (outcome instanceof Error) throw outcome;
+      return outcome;
+    },
+  };
+}
+
+function json(value: unknown): ProviderResult {
+  return { text: JSON.stringify(value), toolCalls: [] };
+}
+
+function isSummaryCall(request: ProviderRequest): boolean {
+  const properties = (request.responseSchema?.properties ?? {}) as Record<string, unknown>;
+  return "summary_paragraph" in properties;
+}
+
+function client(provider: Scripted): LlmClient {
+  return createLlmClient({
+    config: testConfig(),
+    provider,
+    logger: createNullLogger(),
+    rateLimiter: { acquire: async () => undefined },
+    sleep: async () => undefined,
+  });
+}
+
+/** Prose that stays inside the facts: no figures, only this job's own ids. */
+function goodEntry(groupId: string, confident: boolean) {
+  return {
+    group_id: groupId,
+    cause_text: confident
+      ? `The supply temperature sensor on this meter is reading outside the range the meter can measure, so the reading cannot be trusted.`
+      : `The running total went backwards. We cannot tell from this data whether the meter was replaced or the wrong register was read.`,
+    work_order: {
+      title: `Block A: check the meter flagged last night`,
+      what_to_check: [
+        `Read the meter on site and write down what the display shows.`,
+        `Photograph the meter and its label.`,
+      ],
+      why_it_matters: `The flat cannot be billed until this is settled.`,
+    },
+  };
+}
+
+function goodBatch(reportIn: TriageReport) {
+  return {
+    groups: reportIn.groups.map((group) => goodEntry(group.id, group.confidence !== "cannot_tell")),
+  };
+}
+
+describe("the AI writing pass", () => {
+  it("accepts text that stays inside the facts", async () => {
+    const built = report();
+    const provider = scripted((request) =>
+      isSummaryCall(request)
+        ? json({ summary_paragraph: `Two jobs came out of last night in Block A. Both are drafts for a person to approve.` })
+        : json(goodBatch(built)),
+    );
+
+    const stats = await addAiText(built, { client: client(provider) });
+
+    expect(stats.groupsAi).toBe(built.groups.length);
+    expect(stats.groupsTemplate).toBe(0);
+    expect(stats.summarySource).toBe("ai");
+    for (const group of built.groups) {
+      expect(group.textSource).toBe("ai");
+      expect(group.workOrder.textSource).toBe("ai");
+      expect(group.causeText).not.toBeNull();
+      expect(group.workOrder.title).toContain("Block A");
+    }
+    // The model never touches a figure, whatever it writes.
+    expect(built.totals.byDirection.held.aedTotal).toBeGreaterThan(0);
+  });
+
+  it("rejects an invented meter id and keeps the template for that job", async () => {
+    const built = report();
+    const target = built.groups[0]!;
+    const templateTitle = target.workOrder.title;
+
+    const provider = scripted((request) => {
+      if (isSummaryCall(request)) return json({ summary_paragraph: `Two jobs in Block A.` });
+      const batch = goodBatch(built);
+      const entry = batch.groups.find((item) => item.group_id === target.id)!;
+      entry.cause_text = `Meter MTR-Z9999 is reading outside the range the meter can measure.`;
+      return json(batch);
+    });
+
+    const stats = await addAiText(built, { client: client(provider) });
+
+    expect(target.textSource).toBe("template");
+    expect(target.workOrder.title).toBe(templateTitle);
+    expect(target.textNotes.join(" ")).toContain("MTR-Z9999");
+    // Only the bad job falls back; the rest of the night still gets AI text.
+    expect(stats.groupsAi).toBe(built.groups.length - 1);
+    // One batch call, one correction attempt, one summary call.
+    expect(stats.corrections).toBe(1);
+  });
+
+  it("rejects an invented number and keeps the template for that job", async () => {
+    const built = report();
+    const target = built.groups[0]!;
+
+    const provider = scripted((request) => {
+      if (isSummaryCall(request)) return json({ summary_paragraph: `Two jobs in Block A.` });
+      const batch = goodBatch(built);
+      const entry = batch.groups.find((item) => item.group_id === target.id)!;
+      entry.work_order.why_it_matters = `This is costing AED 9,999.99 a night.`;
+      return json(batch);
+    });
+
+    await addAiText(built, { client: client(provider) });
+
+    expect(target.textSource).toBe("template");
+    expect(target.textNotes.join(" ")).toContain("9,999.99");
+  });
+
+  it("rejects certain wording on a job the code could not call", async () => {
+    const built = report();
+    const target = built.groups.find((group) => group.confidence === "cannot_tell");
+    expect(target, "the fixture needs a cannot_tell job").toBeDefined();
+
+    const provider = scripted((request) => {
+      if (isSummaryCall(request)) return json({ summary_paragraph: `Two jobs in Block A.` });
+      const batch = goodBatch(built);
+      const entry = batch.groups.find((item) => item.group_id === target!.id)!;
+      entry.cause_text = `The cause is a meter that was replaced overnight. The site team definitely needs to swap it back.`;
+      return json(batch);
+    });
+
+    await addAiText(built, { client: client(provider) });
+
+    expect(target!.textSource).toBe("template");
+    expect(target!.textNotes.join(" ")).toContain("too certain");
+  });
+
+  it("takes the correction when the model fixes its own text", async () => {
+    const built = report();
+    const target = built.groups[0]!;
+
+    const provider = scripted((request, callNo) => {
+      if (isSummaryCall(request)) return json({ summary_paragraph: `Two jobs in Block A.` });
+      if (callNo === 1) {
+        const batch = goodBatch(built);
+        batch.groups.find((item) => item.group_id === target.id)!.cause_text =
+          `Meter MTR-Z9999 went wrong.`;
+        return json(batch);
+      }
+      return json({ groups: [goodEntry(target.id, target.confidence !== "cannot_tell")] });
+    });
+
+    const stats = await addAiText(built, { client: client(provider) });
+
+    expect(target.textSource).toBe("ai");
+    expect(target.textNotes.join(" ")).toContain("correction was accepted");
+    expect(stats.groupsAi).toBe(built.groups.length);
+  });
+
+  it("completes with templates when the model throws", async () => {
+    const built = report();
+    const provider = scripted(() => Object.assign(new Error("service unavailable"), { status: 503 }));
+
+    const stats = await addAiText(built, { client: client(provider) });
+
+    expect(stats.groupsAi).toBe(0);
+    expect(stats.groupsTemplate).toBe(built.groups.length);
+    expect(stats.summarySource).toBe("template");
+    expect(stats.notes.join(" ")).toContain("The model call failed");
+    for (const group of built.groups) {
+      expect(group.textSource).toBe("template");
+      expect(group.workOrder.whatToCheck.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("completes with templates when there is no recording in replay mode", async () => {
+    const built = report();
+    const provider = scripted(() => new Error("the provider must not be called in replay mode"));
+    const replay = createLlmClient({
+      config: testConfig({ llmMode: "replay", geminiApiKey: "" }),
+      provider,
+      logger: createNullLogger(),
+      rateLimiter: { acquire: async () => undefined },
+      sleep: async () => undefined,
+    });
+
+    const stats = await addAiText(built, { client: replay });
+
+    expect(provider.calls).toHaveLength(0);
+    expect(stats.groupsAi).toBe(0);
+    expect(stats.notes.join(" ")).toContain("RecordingMissingError");
+  });
+
+  it("batches the groups instead of one call per job", async () => {
+    const built = report();
+    const provider = scripted((request) =>
+      isSummaryCall(request)
+        ? json({ summary_paragraph: `Two jobs in Block A.` })
+        : json(goodBatch(built)),
+    );
+
+    const stats = await addAiText(built, { client: client(provider), batchSize: 15 });
+
+    expect(built.groups.length).toBeGreaterThan(1);
+    // One call for every job in one batch, plus one for the night's paragraph.
+    expect(stats.calls).toBe(2);
+    expect(provider.calls).toHaveLength(2);
+  });
+
+  it("rejects a summary paragraph whose totals are not the night's", async () => {
+    const built = report();
+    const provider = scripted((request) =>
+      isSummaryCall(request)
+        ? json({ summary_paragraph: `Last night produced 97 jobs across Block A.` })
+        : json(goodBatch(built)),
+    );
+
+    const stats = await addAiText(built, { client: client(provider) });
+
+    expect(stats.summarySource).toBe("template");
+    expect(stats.summaryParagraph).toBeNull();
+    expect(stats.notes.join(" ")).toContain("summary paragraph was rejected");
+  });
+});
+
+describe("the summary a person reads", () => {
+  it("uses the AI text where it passed the check and the template where it did not", async () => {
+    const built = report();
+    const target = built.groups[0]!;
+    const paragraph = `Two jobs came out of last night in Block A, both still drafts.`;
+
+    const provider = scripted((request) => {
+      if (isSummaryCall(request)) return json({ summary_paragraph: paragraph });
+      const batch = goodBatch(built);
+      batch.groups.find((item) => item.group_id === target.id)!.cause_text =
+        `This is costing AED 9,999.99 a night.`;
+      return json(batch);
+    });
+
+    await addAiText(built, { client: client(provider) });
+    const markdown = renderSummary(built);
+
+    expect(markdown).toContain(paragraph);
+    expect(markdown).toContain("written by the model, checked against this job's facts");
+    expect(markdown).toContain("The model's draft was not used");
+    // A figure the model invented never appears in what a person reads, not
+    // even inside the note explaining why its draft was thrown away.
+    expect(markdown).not.toContain("9,999.99");
+  });
+});
+
+describe("--no-ai", () => {
+  it("runs the whole triage with no model and no API key", () => {
+    const dir = night();
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), "chs-partb-out-"));
+
+    const stdout = execFileSync(
+      process.execPath,
+      ["scripts/triage.ts", "--no-ai", "--dir", dir, "--out", out],
+      {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        env: { ...process.env, GEMINI_API_KEY: "", LLM_MODE: "live" },
+      },
+    );
+
+    expect(stdout).toContain("the AI pass was off");
+    const written = JSON.parse(
+      fs.readFileSync(path.join(out, NIGHT, "triage.json"), "utf8"),
+    ) as TriageReport;
+    expect(written.text.enabled).toBe(false);
+    expect(written.text.calls).toBe(0);
+    expect(written.groups.length).toBeGreaterThan(0);
+    for (const group of written.groups) expect(group.textSource).toBe("template");
+  });
+});

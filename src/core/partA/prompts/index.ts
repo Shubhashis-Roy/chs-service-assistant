@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { promptFingerprint } from "../../shared/promptVersion.ts";
 import { CONFIRMATION_PROMPT, CONFIRMATION_SCHEMA } from "./confirmation.ts";
 import { CONVERSATION_PROMPT, CONVERSATION_TOOLS } from "./conversation.ts";
 import { TICKET_PROMPT, TICKET_SCHEMA } from "./ticket.ts";
@@ -21,9 +21,8 @@ const FINGERPRINT_INPUTS = {
   confirmation: { prompt: CONFIRMATION_PROMPT, schema: CONFIRMATION_SCHEMA },
 };
 
-export function promptFingerprint(inputs: unknown): string {
-  return createHash("sha256").update(JSON.stringify(inputs)).digest("hex").slice(0, 12);
-}
+/** Re-exported so Part A's prompt tests keep one import path. */
+export { promptFingerprint };
 
 /**
  * Identifies this exact set of prompts and schemas. It goes into the run log
