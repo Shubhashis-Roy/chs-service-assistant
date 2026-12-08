@@ -4,7 +4,7 @@ import path from "node:path";
 import { round2 } from "./money.ts";
 import { OWNER_LABELS, ruleInfo } from "./rules.ts";
 import type { BillDirection, TriageGroup, TriageReport, Urgency } from "./types.ts";
-import { textSourceNote, textSummaryLine, urgencyLine } from "./wording.ts";
+import { moneyBasis, textSourceNote, textSummaryLine, urgencyLine } from "./wording.ts";
 
 /** What each direction means to the business, spelled out once. */
 const DIRECTION_HEADLINES: { direction: BillDirection; label: string }[] = [
@@ -147,6 +147,8 @@ export function renderSummary(report: TriageReport): string {
 
   lines.push(`## Work orders (drafts)`);
   lines.push("");
+  const moneyByMeter = new Map(report.money.map((part) => [part.meterId, part]));
+
   for (const group of report.groups) {
     const order = group.workOrder;
     lines.push(`### ${group.rank}. ${order.title}`);
@@ -164,6 +166,17 @@ export function renderSummary(report: TriageReport): string {
       );
     }
     lines.push(`- **Confidence:** ${group.confidence.replace("_", " ")} - ${group.confidenceReason}`);
+    // One line per method rather than one per meter: the per-meter figures are
+    // all in triage.json, and on the page they are a click away.
+    const basis = moneyBasis(
+      group,
+      group.meterIds.flatMap((id) => {
+        const part = moneyByMeter.get(id);
+        return part === undefined ? [] : [part];
+      }),
+      report.tariff,
+    );
+    lines.push(`- **How the money was worked out:** ${basis.summary.join(" ")}`);
     lines.push(`- **Why these meters are together:** ${group.links.join("; ")}`);
     if (group.calloutNote) lines.push(`- **Dashboard call-out:** ${group.calloutNote}`);
     for (const note of group.notes) lines.push(`- **Note:** ${note}`);

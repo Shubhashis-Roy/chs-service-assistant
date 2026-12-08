@@ -58,12 +58,6 @@ export interface AiTextOptions {
   model?: string;
 }
 
-/** Two halves, the larger one first when the count is odd. */
-function halve<T>(items: T[]): [T[], T[]] {
-  const cut = Math.ceil(items.length / 2);
-  return [items.slice(0, cut), items.slice(cut)];
-}
-
 function chunk<T>(items: T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
@@ -254,36 +248,27 @@ export async function addAiText(report: TriageReport, options: AiTextOptions): P
     }
   }
 
+  /**
+   * Batches the service was too busy to answer. They are not retried here:
+   * a model that is busy now was busy a second ago, and splitting the batch
+   * or trying again immediately only spends requests inside the same outage.
+   * The rest of the run takes minutes, so the cheapest gap to wait out an
+   * outage is the one that passes anyway. See the end of this function.
+   */
+  const unavailable: TriageGroup[][] = [];
+
   for (const batch of chunk(report.groups, batchSize)) {
     const outcome = await writeBatch(batch);
     if (outcome.ok) continue;
 
-    // A 503 "high demand" is about the service, not about what we asked for, so
-    // the same groups in two smaller calls are worth one more try: a batch is
-    // all-or-nothing, and losing fifteen work orders to one spike is the single
-    // most expensive thing that can go wrong in this run. Anything that is not
-    // transient - a bad request, an exhausted daily quota - is not worth
-    // repeating, and goes straight to the templates.
-    if (!(outcome.error instanceof LLMUnavailableError) || batch.length < 2) {
-      keepTemplates(batch, outcome.error);
+    if (outcome.error instanceof LLMUnavailableError) {
+      unavailable.push(batch);
       continue;
     }
-
-    const halves = halve(batch);
-    logger.log("ai_text_split", {
-      groups: batch.map((group) => group.id),
-      halves: halves.map((half) => half.length),
-      reason: describe(outcome.error),
-    });
-
-    for (const half of halves) {
-      const retried = await writeBatch(half);
-      if (!retried.ok) keepTemplates(half, retried.error);
-    }
+    // Anything that is not transient - a bad request, an exhausted daily
+    // quota - will fail the same way later, so it goes straight to templates.
+    keepTemplates(batch, outcome.error);
   }
-
-  stats.groupsAi = report.groups.filter((group) => group.textSource === "ai").length;
-  stats.groupsTemplate = report.groups.length - stats.groupsAi;
 
   // The paragraph is one more call over the night's totals, checked the same way.
   const facts = nightFacts(report);
@@ -309,6 +294,23 @@ export async function addAiText(report: TriageReport, options: AiTextOptions): P
     addNote(stats, `No AI summary paragraph: ${describe(error)}`);
     logger.log("ai_summary_failed", { error: describe(error) });
   }
+
+  // By now every other batch, the corrections and the summary have been and
+  // gone - minutes, in a real run. A batch that hit a 503 spike at the start
+  // gets its one retry here, where the time it needed has already passed.
+  if (unavailable.length > 0) {
+    logger.log("ai_text_retry", {
+      batches: unavailable.length,
+      groups: unavailable.flat().map((group) => group.id),
+    });
+    for (const batch of unavailable) {
+      const retried = await writeBatch(batch);
+      if (!retried.ok) keepTemplates(batch, retried.error);
+    }
+  }
+
+  stats.groupsAi = report.groups.filter((group) => group.textSource === "ai").length;
+  stats.groupsTemplate = report.groups.length - stats.groupsAi;
 
   report.text = stats;
   logger.log("ai_text_done", {

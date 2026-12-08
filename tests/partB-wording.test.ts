@@ -5,7 +5,12 @@ import { renderSummary } from "../src/core/partB/report.ts";
 import { buildView, readReview, type ReviewGroupView } from "../src/core/partB/review.ts";
 import { runTriage } from "../src/core/partB/triage.ts";
 import type { TriageReport } from "../src/core/partB/types.ts";
-import { urgencyLine } from "../src/core/partB/wording.ts";
+import {
+  formatNight,
+  formatNightRange,
+  moneyBasis,
+  urgencyLine,
+} from "../src/core/partB/wording.ts";
 import { createLlmClient } from "../src/core/shared/llm.ts";
 import { createNullLogger } from "../src/core/shared/logger.ts";
 import type { LlmProvider } from "../src/core/shared/provider.ts";
@@ -215,5 +220,93 @@ describe("why this urgency", () => {
     });
 
     expect(text).toBe("Scheduled: about AED 20.05 a night held off the bill on 1 meter.");
+  });
+});
+
+describe("dates in a sentence", () => {
+  it("writes one night the way a person writes it", () => {
+    expect(formatNight("2026-11-25")).toBe("25 Nov 2026");
+    expect(formatNight("2026-01-03")).toBe("3 Jan 2026");
+  });
+
+  it("shortens a span to the part that changes", () => {
+    expect(formatNightRange(["2026-11-23", "2026-11-21", "2026-11-22"])).toBe("21-23 Nov 2026");
+    expect(formatNightRange(["2026-11-28", "2026-12-03"])).toBe("28 Nov - 3 Dec 2026");
+    expect(formatNightRange(["2025-12-28", "2026-01-03"])).toBe("28 Dec 2025 - 3 Jan 2026");
+    expect(formatNightRange(["2026-11-25", "2026-11-25"])).toBe("25 Nov 2026");
+  });
+
+  it("hands back anything it does not recognise rather than inventing a date", () => {
+    expect(formatNight("not a date")).toBe("not a date");
+    expect(formatNightRange([])).toBe("");
+  });
+});
+
+describe("how the money was worked out", () => {
+  const report = runTriage({
+    dir: twoJobNight(),
+    logger: createNullLogger(),
+    now: new Date("2026-11-26T04:00:00Z"),
+  });
+  const partsFor = (group: (typeof report.groups)[number]) =>
+    group.meterIds.flatMap((id) => {
+      const part = report.money.find((entry) => entry.meterId === id);
+      return part === undefined ? [] : [part];
+    });
+
+  it("rolls several meters on one method into a single line", () => {
+    // A group of nine T2 meters, all held at their own usual night.
+    const group = report.groups[0]!;
+    const held = Array.from({ length: 9 }, (_, index) => ({
+      ...partsFor(group)[0]!,
+      meterId: `MTR-B03${String(index).padStart(2, "0")}`,
+      subCause: "reading_held",
+      direction: "held" as const,
+      aedPerNight: 17.2,
+      basis: "T2: the reading cannot be trusted, so the bill is held or estimated at the unit's usual 34.4 kWh a night.",
+    }));
+
+    const basis = moneyBasis(
+      { ...group, rule: "T2", meterCount: 9 },
+      held,
+      { ...report.tariff, perKwh: 0.5 },
+    );
+
+    expect(basis.summary).toHaveLength(1);
+    expect(basis.summary[0]).toBe(
+      "T2: readings cannot be trusted, so each bill is held or estimated at the unit's " +
+        "usual night: 9 meters, 309.6 kWh a night in total.",
+    );
+    // The detail is kept, one entry per meter, with the rule prefix dropped.
+    expect(basis.perMeter).toHaveLength(9);
+    expect(basis.perMeter[0]?.meterId).toBe("MTR-B0300");
+    expect(basis.perMeter[0]?.line.startsWith("T2:")).toBe(false);
+    expect(basis.perMeter[0]?.line).toContain("34.4 kWh");
+  });
+
+  it("leaves a single meter to explain itself", () => {
+    const group = report.groups[0]!;
+    const basis = moneyBasis(group, partsFor(group).slice(0, 1), report.tariff);
+
+    expect(basis.summary).toEqual(group.money.basis);
+    expect(basis.perMeter).toEqual([]);
+  });
+
+  it("does not quote a kWh figure for a job that costs nothing", () => {
+    const group = report.groups[0]!;
+    const free = [0, 1].map((index) => ({
+      ...partsFor(group)[0]!,
+      meterId: `MTR-D010${index}`,
+      subCause: "service_only",
+      direction: "none" as const,
+      aedPerNight: 0,
+      basis: "F2: no effect on the bill.",
+    }));
+
+    const basis = moneyBasis({ ...group, rule: "F2", meterCount: 2 }, free, report.tariff);
+    expect(basis.summary[0]).toBe(
+      "F2: no change to the resident's bill; the waste is pump and chiller energy: 2 meters.",
+    );
+    expect(basis.summary[0]).not.toContain("kWh");
   });
 });

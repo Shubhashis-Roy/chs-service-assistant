@@ -165,6 +165,23 @@ describe("fallback model", () => {
     expect(provider.calls.at(-1)!.model).toBe("stronger-model");
   });
 
+  it("gives the fallback one request, not another retry loop", async () => {
+    // The fallback is usually the scarcer model. A busy one stays busy for
+    // longer than a backoff, and six tries at it is six of a daily quota.
+    const provider = fakeProvider([apiError(503, "high demand")]);
+    const { instance } = client(
+      provider,
+      testConfig({ geminiFallbackModel: "stronger-model", maxRetries: 2 }),
+    );
+
+    await expect(instance.generateText({ step: "chat", prompt: "hi" })).rejects.toBeInstanceOf(
+      LLMUnavailableError,
+    );
+    // 3 on the step's model (first attempt + 2 retries), then exactly 1 more.
+    expect(provider.calls).toHaveLength(4);
+    expect(provider.calls.filter((call) => call.model === "stronger-model")).toHaveLength(1);
+  });
+
   it("does not fall back on a malformed-request error", async () => {
     const provider = fakeProvider([apiError(400, "invalid argument")]);
     const { instance } = client(provider, testConfig({ geminiFallbackModel: "stronger-model" }));

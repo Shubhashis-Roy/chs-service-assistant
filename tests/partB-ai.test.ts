@@ -319,58 +319,105 @@ describe("the title in the list", () => {
   });
 });
 
-describe("a batch that falls over", () => {
-  /** 503 "high demand" - the retryable one, and the one the record run hit. */
+describe("a batch the service was too busy to answer", () => {
+  /** 503 "high demand" - the retryable one, and the one the record runs hit. */
   function busy(): Error {
-    return Object.assign(new Error("This model is currently experiencing high demand."), { status: 503 });
+    return Object.assign(new Error("This model is currently experiencing high demand."), {
+      status: 503,
+    });
   }
 
-  it("splits the batch and keeps the half that comes back", async () => {
+  it("retries it once at the end of the run, after the summary", async () => {
     const built = report();
-    expect(built.groups).toHaveLength(2);
-    const [firstGroup, secondGroup] = built.groups as [TriageGroup, TriageGroup];
+    let batchCalls = 0;
 
-    // One call for the whole batch (fails), then one per half: the first half
-    // is still unavailable, the second half answers.
+    // Busy for the first batch call, free by the time the run comes back to it.
     const provider = scripted((request) => {
       if (isSummaryCall(request)) return json({ summary_paragraph: `Two jobs in Block A.` });
-      const first = request.turns[0];
-      const asked = first !== undefined && "text" in first ? (first.text ?? "") : "";
-      if (asked.includes(firstGroup.id)) return busy();
-      return json({ groups: [goodEntry(secondGroup.id, secondGroup.confidence !== "cannot_tell")] });
+      batchCalls += 1;
+      return batchCalls === 1 ? busy() : json(goodBatch(built));
     });
 
     const stats = await addAiText(built, {
-      // No retries inside the client, so the call counts here are the splits.
+      // No retries inside the client, so the call counts here are ours.
       client: client(provider, testConfig({ maxRetries: 0 })),
-      batchSize: 2,
+      batchSize: 15,
     });
 
-    expect(secondGroup.textSource).toBe("ai");
-    expect(firstGroup.textSource).toBe("template");
-    expect(stats.groupsAi).toBe(1);
-    // Whole batch, first half, second half, summary.
-    expect(stats.calls).toBe(4);
-    expect(firstGroup.textNotes.join(" ")).toContain("the model call failed");
+    expect(stats.groupsAi).toBe(built.groups.length);
+    expect(stats.groupsTemplate).toBe(0);
+    // The batch, the night's paragraph, then the retry - in that order. The
+    // gap is the point: retrying inside the outage is what wasted requests.
+    expect(stats.calls).toBe(3);
+    expect(provider.calls.map(isSummaryCall)).toEqual([false, true, false]);
   });
 
-  it("does not split for a failure that splitting cannot fix", async () => {
+  it("keeps the templates when it is still busy at the end", async () => {
     const built = report();
-    const provider = scripted(() =>
-      Object.assign(new Error("Quota exceeded for metric: GenerateRequestsPerDayPerProject"), {
-        status: 429,
-      }),
+    const provider = scripted((request) =>
+      isSummaryCall(request) ? json({ summary_paragraph: `Two jobs in Block A.` }) : busy(),
     );
 
     const stats = await addAiText(built, {
       client: client(provider, testConfig({ maxRetries: 0 })),
-      batchSize: 2,
+      batchSize: 15,
     });
 
     expect(stats.groupsAi).toBe(0);
-    // One batch call and the summary call. A daily quota does not clear by
-    // asking again with half the groups.
+    expect(stats.calls).toBe(3);
+    for (const group of built.groups) {
+      expect(group.textSource).toBe("template");
+      expect(group.workOrder.whatToCheck.length).toBeGreaterThan(0);
+    }
+    expect(stats.notes.join(" ")).toContain("The model call failed");
+  });
+
+  it("does not retry a failure that waiting cannot fix", async () => {
+    const built = report();
+    const provider = scripted((request) =>
+      isSummaryCall(request)
+        ? json({ summary_paragraph: `Two jobs in Block A.` })
+        : Object.assign(new Error("Quota exceeded for metric: GenerateRequestsPerDayPerProject"), {
+            status: 429,
+          }),
+    );
+
+    const stats = await addAiText(built, {
+      client: client(provider, testConfig({ maxRetries: 0 })),
+      batchSize: 15,
+    });
+
+    expect(stats.groupsAi).toBe(0);
+    // One batch call and the summary. A daily quota does not clear by asking
+    // again two minutes later, and the request would come out of tomorrow's.
     expect(stats.calls).toBe(2);
+  });
+
+  it("retries only the batches that were refused", async () => {
+    const built = report();
+    let batchCalls = 0;
+    const [first] = built.groups as [TriageGroup];
+
+    // One group per batch: the first is refused, the second answers.
+    const provider = scripted((request) => {
+      if (isSummaryCall(request)) return json({ summary_paragraph: `Two jobs in Block A.` });
+      batchCalls += 1;
+      const asked = request.turns[0];
+      const text = asked !== undefined && "text" in asked ? (asked.text ?? "") : "";
+      const isFirst = text.includes(first.id);
+      if (isFirst && batchCalls === 1) return busy();
+      const group = built.groups.find((candidate) => text.includes(candidate.id))!;
+      return json({ groups: [goodEntry(group.id, group.confidence !== "cannot_tell")] });
+    });
+
+    const stats = await addAiText(built, {
+      client: client(provider, testConfig({ maxRetries: 0 })),
+      batchSize: 1,
+    });
+
+    // Two batches, the summary, and one retry: the healthy batch is not redone.
+    expect(stats.calls).toBe(4);
+    expect(stats.groupsAi).toBe(2);
   });
 });
 

@@ -78,7 +78,10 @@ describe("runTriage over the shipped night", () => {
     const swapped = report.groups.find((g) => g.rule === "T2" && g.meterCount > 2);
     expect(swapped?.confidence).toBe("cannot_tell");
     expect(swapped?.confidenceReason).toContain("read a normal temperature difference");
-    expect(swapped?.confidenceReason).toContain("cannot be the cause");
+    expect(swapped?.confidenceReason).toContain("was not there from installation");
+    expect(swapped?.confidenceReason).not.toContain("cannot be the cause");
+    // Dates a person can read, not a list of ISO strings.
+    expect(swapped?.confidenceReason).toMatch(/\d{1,2} [A-Z][a-z]{2} \d{4}/);
   });
 
   it("blames the pipeline when unrelated meters lose exactly the same kWh", () => {

@@ -200,16 +200,17 @@ export function createLlmClient(options: LlmClientOptions): LlmClient {
    */
   async function callWithRetries(
     request: ProviderRequest,
+    maxRetries: number = config.maxRetries,
   ): Promise<{ result: ProviderResult; retries: number }> {
     let retries = 0;
     let lastError: unknown;
 
-    for (let attemptNo = 0; attemptNo <= config.maxRetries; attemptNo += 1) {
+    for (let attemptNo = 0; attemptNo <= maxRetries; attemptNo += 1) {
       try {
         return { result: await attempt(request), retries };
       } catch (error) {
         lastError = error;
-        if (!(error instanceof LLMUnavailableError) || attemptNo === config.maxRetries) break;
+        if (!(error instanceof LLMUnavailableError) || attemptNo === maxRetries) break;
 
         const hinted = (error as { retryAfterMs?: number }).retryAfterMs;
         const backoff = hinted ?? Math.min(30_000, 500 * 2 ** attemptNo);
@@ -229,7 +230,10 @@ export function createLlmClient(options: LlmClientOptions): LlmClient {
   }
 
   /** Record/replay sits outside the retry loop: a recording is already an answer. */
-  async function run(request: ProviderRequest): Promise<ProviderResult> {
+  async function run(
+    request: ProviderRequest,
+    maxRetries: number = config.maxRetries,
+  ): Promise<ProviderResult> {
     const started = Date.now();
     const base = {
       step: request.step,
@@ -257,7 +261,7 @@ export function createLlmClient(options: LlmClientOptions): LlmClient {
     }
 
     try {
-      const { result, retries } = await callWithRetries(request);
+      const { result, retries } = await callWithRetries(request, maxRetries);
       if (config.llmMode === "record") store.save(request, result);
       logger.log("llm_call", {
         ...base,
@@ -283,6 +287,12 @@ export function createLlmClient(options: LlmClientOptions): LlmClient {
   /**
    * Try the step's model, then the fallback once. Only unavailable/quota
    * failures fall through: a malformed request would fail the same way twice.
+   *
+   * "Once" means one request, not another full retry loop. The fallback is
+   * there to answer when the main model will not, and it is usually the
+   * scarcer model - one triage run spent 18 requests on it against a 20-a-day
+   * free tier, all of them 503s, because each of three failed batches retried
+   * it six times. A model that is busy now was busy a second ago.
    */
   async function runWithFallback(
     request: Omit<ProviderRequest, "model">,
@@ -301,7 +311,7 @@ export function createLlmClient(options: LlmClientOptions): LlmClient {
         to: config.geminiFallbackModel,
         reason: error.message,
       });
-      return run({ ...request, model: config.geminiFallbackModel });
+      return run({ ...request, model: config.geminiFallbackModel }, 0);
     }
   }
 

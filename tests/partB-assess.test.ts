@@ -54,7 +54,10 @@ describe("a rule that blames how the meter was fitted", () => {
 
     const assessment = assess(members);
     expect(assessment.confidence).toBe("cannot_tell");
-    expect(assessment.confidenceReason).toContain("fitted the wrong way round cannot be the cause");
+    // What the history shows, not a verdict on the textbook cause.
+    expect(assessment.confidenceReason).toContain("was not there from installation");
+    expect(assessment.confidenceReason).not.toContain("cannot be the cause");
+    expect(assessment.confidenceReason).toContain("26 Nov 2026");
     expect(assessment.notes.join(" ")).toContain("what work was done");
   });
 

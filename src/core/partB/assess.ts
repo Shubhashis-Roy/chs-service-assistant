@@ -1,6 +1,7 @@
 import { SHARED_CAUSE_MIN_METERS } from "./grouping.ts";
 import { isCatchUp } from "./money.ts";
 import { ruleInfo, severityRank } from "./rules.ts";
+import { formatNight, formatNightRange } from "./wording.ts";
 import type {
   Confidence,
   GroupMoney,
@@ -170,13 +171,16 @@ export function workedCorrectlyBefore(ctx: GroupContext): WorkedBefore | null {
     ...settled.map((m) => (evidence === "flow" ? m.priorForwardFlowNights : m.priorNormalNights)),
   );
 
+  const subject = ctx.members.length === 1 ? "This meter" : "These meters";
+  const first = nights[0] ?? "";
+
   return {
     evidence:
       evidence === "flow"
-        ? `${ctx.members.length === 1 ? "this meter" : "these meters"} ran water the right way ` +
-          `through the body for at least ${shortest} nights before ${nights.join(" / ")}`
-        : `${ctx.members.length === 1 ? "this meter" : "these meters"} read a normal temperature ` +
-          `difference for at least ${shortest} nights before ${nights.join(" / ")}`,
+        ? `${subject} ran water the right way through the meter for at least ${shortest} ` +
+          `nights before ${formatNight(first)}`
+        : `${subject} read a normal temperature difference for at least ${shortest} ` +
+          `nights before ${formatNight(first)}`,
     ruledOut: ruleInfo(ctx.rule).usualCause,
     nights,
   };
@@ -300,16 +304,19 @@ export function assessGroup(ctx: GroupContext, money: GroupMoney): Assessment {
   // that measured correctly for weeks first. When the history says that, the
   // honest answer is that something changed recently and this data does not say
   // what - not the textbook cause repeated with confidence.
+  // Said as what the history shows, not as a verdict on the textbook cause.
+  // "X cannot be the cause" is a stronger claim than a fortnight of readings
+  // can carry, and it is the kind of sentence an engineer is right to argue
+  // with; "it was not there from installation" is exactly what we can see.
   const worked = workedCorrectlyBefore(ctx);
   if (worked !== null) {
+    const changed = formatNightRange(worked.nights);
     confidence = "cannot_tell";
     confidenceReason =
-      `The signals conflict: ${worked.evidence}, so ${worked.ruledOut} cannot be the cause. ` +
-      `Something changed on ${worked.nights.length === 1 ? "that night" : "those nights"}, ` +
-      `and this data does not say what.`;
+      `${worked.evidence}, so this was not there from installation: something changed ` +
+      `around ${changed}, and this data does not say what.`;
     notes.push(
-      `Ask the site team what work was done around ` +
-        `${worked.nights.join(" / ")} before booking the usual repair.`,
+      `Ask the site team what work was done around ${changed} before booking the usual repair.`,
     );
   }
 

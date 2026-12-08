@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { round2 } from "./money.ts";
 import { OWNER_LABELS, ruleInfo } from "./rules.ts";
-import { textSourceNote, urgencyLine } from "./wording.ts";
+import { moneyBasis, textSourceNote, urgencyLine, type MoneyBasis } from "./wording.ts";
 import type {
   BillDirection,
   Confidence,
@@ -49,6 +49,44 @@ export const STATUS_LABELS: Record<ReviewStatus, string> = {
   edited_approved: "edited - approved - not sent",
   rejected: "rejected",
 };
+
+/** How a decision reads once it has been made, as a sentence starts. */
+export const DECISION_LABELS: Record<ReviewStatus, string> = {
+  pending: "Pending",
+  approved: "Approved",
+  edited_approved: "Edited and approved",
+  rejected: "Rejected",
+};
+
+/**
+ * Decisions are stored in UTC, because a stored timestamp has to mean one
+ * thing. They are read in an office in Dubai, where 05:10Z is the morning
+ * meeting, so that is how they are shown.
+ */
+export const REVIEW_TIMEZONE = "Asia/Dubai";
+
+export function formatDecisionTime(iso: string): string {
+  const when = new Date(iso);
+  if (Number.isNaN(when.getTime())) return iso;
+  const day = new Intl.DateTimeFormat("en-GB", {
+    timeZone: REVIEW_TIMEZONE,
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }).format(when);
+  const time = new Intl.DateTimeFormat("en-GB", {
+    timeZone: REVIEW_TIMEZONE,
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(when);
+  return `${day}, ${time} Dubai time`;
+}
+
+/** "Approved by Aisha, 26 Nov 2026, 09:10 Dubai time". */
+export function decisionLine(decision: ReviewDecision): string {
+  return `${DECISION_LABELS[decision.status]} by ${decision.reviewer}, ${formatDecisionTime(decision.at)}`;
+}
 
 export class ReviewError extends Error {
   constructor(message: string) {
@@ -190,6 +228,29 @@ export interface ReviewMeter {
   firstFlaggedNight: string;
 }
 
+/**
+ * One decision as the page shows it. The sentence is built here rather than
+ * in the page so the list row, the job panel and the history all read the
+ * same way, and so the Dubai clock is applied in exactly one place.
+ */
+export interface ReviewEntry {
+  seq: number;
+  line: string;
+  reason: string | null;
+  editedText: string | null;
+  originalText: string | null;
+}
+
+function entryOf(decision: ReviewDecision): ReviewEntry {
+  return {
+    seq: decision.seq,
+    line: decisionLine(decision),
+    reason: decision.reason,
+    editedText: decision.editedText,
+    originalText: decision.originalText,
+  };
+}
+
 export interface ReviewGroupView {
   id: string;
   rank: number;
@@ -212,10 +273,16 @@ export interface ReviewGroupView {
   textNote: string | null;
   /** Why this urgency, in a sentence. The score itself is in triage.json. */
   urgencyLine: string;
+  /** How the money was worked out: one line per method, detail per meter. */
+  moneyBasis: MoneyBasis;
   status: ReviewStatus;
   statusLabel: string;
   /** The last decision for this group, or null while it is pending. */
   decision: ReviewDecision | null;
+  /** That decision as one line: who decided what, and when, in Dubai time. */
+  decisionLine: string | null;
+  /** The decisions it replaced, newest first. Kept, never overwritten. */
+  earlier: ReviewEntry[];
   /** The flats behind the meter ids, so the panel does not have to join them. */
   meters: ReviewMeter[];
   /** Everything else the detail panel shows. Facts, not wording. */
@@ -241,14 +308,17 @@ export interface ReviewView {
   orphanedDecisions: number;
 }
 
+/** Everything ever said about one group, oldest first. */
+export function decisionsFor(file: ReviewFile, groupId: string): ReviewDecision[] {
+  return file.history
+    .filter((decision) => decision.groupId === groupId)
+    .sort((a, b) => a.seq - b.seq);
+}
+
 /** The last word on a group, or null if nobody has said anything yet. */
 export function currentDecision(file: ReviewFile, groupId: string): ReviewDecision | null {
-  let latest: ReviewDecision | null = null;
-  for (const decision of file.history) {
-    if (decision.groupId !== groupId) continue;
-    if (latest === null || decision.seq >= latest.seq) latest = decision;
-  }
-  return latest;
+  const decisions = decisionsFor(file, groupId);
+  return decisions[decisions.length - 1] ?? null;
 }
 
 /**
@@ -265,9 +335,11 @@ export function buildView(
   nights: string[] = [],
 ): ReviewView {
   const meterById = new Map(report.meters.map((meter) => [meter.meterId, meter]));
+  const moneyByMeter = new Map(report.money.map((part) => [part.meterId, part]));
 
   const groups: ReviewGroupView[] = report.groups.map((group) => {
-    const decision = currentDecision(file, group.id);
+    const decisions = decisionsFor(file, group.id);
+    const decision = decisions[decisions.length - 1] ?? null;
     const status: ReviewStatus = decision?.status ?? "pending";
     return {
       id: group.id,
@@ -290,6 +362,14 @@ export function buildView(
       textSource: group.textSource,
       textNote: textSourceNote(group, report.text),
       urgencyLine: urgencyLine(group, report.tariff.currency),
+      moneyBasis: moneyBasis(
+        group,
+        group.meterIds.flatMap((id) => {
+          const part = moneyByMeter.get(id);
+          return part === undefined ? [] : [part];
+        }),
+        report.tariff,
+      ),
       meters: group.meterIds.flatMap((meterId) => {
         const meter = meterById.get(meterId);
         // A group whose meter is missing from the report is a broken file, but
@@ -308,6 +388,8 @@ export function buildView(
       status,
       statusLabel: STATUS_LABELS[status],
       decision,
+      decisionLine: decision === null ? null : decisionLine(decision),
+      earlier: decisions.slice(0, -1).reverse().map(entryOf),
       group,
       draftText: workOrderText(group),
     };
@@ -398,7 +480,12 @@ export function recordDecision(
     throw new ReviewError(`There is no job "${input.groupId}" in the triage for ${night}.`);
   }
 
-  const reviewer = requireText(input.reviewer, "Please put your name in the reviewer box first.");
+  // The name is asked for on the job, not once for the page: different people
+  // review different jobs, and a decision nobody signed cannot be followed up.
+  const reviewer = requireText(
+    input.reviewer,
+    "Type your name in this job's box before recording a decision.",
+  );
 
   let reason: string | null = null;
   let editedText: string | null = null;

@@ -287,3 +287,104 @@ describe("the list the page draws", () => {
     expect(view.assumptions.length).toBeGreaterThan(0);
   });
 });
+
+/**
+ * The name is asked for on each job, next to the buttons, because a night's
+ * jobs are split between people. These two tests are what the page's disabled
+ * buttons are only a convenience for: the refusal has to live here.
+ */
+describe("who decided", () => {
+  it("refuses a decision nobody signed, whatever the action", () => {
+    const { root, report } = triaged();
+    const target = report.groups[0]!;
+
+    expect(() =>
+      recordDecision(root, NIGHT, { groupId: target.id, action: "approve", reviewer: "" }),
+    ).toThrow(/your name/i);
+    expect(() =>
+      recordDecision(root, NIGHT, {
+        groupId: target.id,
+        action: "reject",
+        reviewer: "   ",
+        reason: "The meter was swapped last week.",
+      }),
+    ).toThrow(ReviewError);
+    expect(() =>
+      recordDecision(root, NIGHT, {
+        groupId: target.id,
+        action: "edit",
+        reviewer: "\t",
+        text: "Something else entirely.",
+      }),
+    ).toThrow(ReviewError);
+
+    // Nothing was written: an unsigned decision is not half-recorded.
+    expect(readReview(root, NIGHT).history).toHaveLength(0);
+  });
+
+  it("stores a name on each decision and reads it back on the row", () => {
+    const { root, report } = triaged();
+    const first = report.groups[0]!;
+    const second = report.groups[1]!;
+
+    recordDecision(root, NIGHT, {
+      groupId: first.id,
+      action: "approve",
+      reviewer: "Aisha",
+      now: at(10),
+    });
+    const { view } = recordDecision(root, NIGHT, {
+      groupId: second.id,
+      action: "reject",
+      reviewer: "Omar",
+      reason: "The meter was swapped last week; this is the old register.",
+      now: at(25),
+    });
+
+    // One name per decision, not one name per page.
+    const history = readReview(root, NIGHT).history;
+    expect(history.map((entry) => [entry.groupId, entry.reviewer])).toEqual([
+      [first.id, "Aisha"],
+      [second.id, "Omar"],
+    ]);
+
+    // 05:10 UTC is 09:10 in the office that reads this.
+    const approved = view.groups.find((group) => group.id === first.id)!;
+    expect(approved.decisionLine).toBe("Approved by Aisha, 26 Nov 2026, 09:10 Dubai time");
+    expect(approved.earlier).toHaveLength(0);
+
+    const rejected = view.groups.find((group) => group.id === second.id)!;
+    expect(rejected.decisionLine).toBe("Rejected by Omar, 26 Nov 2026, 09:25 Dubai time");
+    expect(rejected.decision?.reason).toContain("old register");
+
+    // A job nobody has looked at says nothing about who looked at it.
+    for (const group of view.groups) {
+      if (group.status === "pending") expect(group.decisionLine).toBeNull();
+    }
+  });
+
+  it("keeps the name and time of a decision that was replaced", () => {
+    const { root, report } = triaged();
+    const target = report.groups[0]!;
+
+    recordDecision(root, NIGHT, {
+      groupId: target.id,
+      action: "approve",
+      reviewer: "Aisha",
+      now: at(10),
+    });
+    const { view } = recordDecision(root, NIGHT, {
+      groupId: target.id,
+      action: "edit",
+      reviewer: "Omar",
+      text: "Check the gateway first, then the register.",
+      now: at(40),
+    });
+
+    const row = view.groups.find((group) => group.id === target.id)!;
+    expect(row.decisionLine).toBe("Edited and approved by Omar, 26 Nov 2026, 09:40 Dubai time");
+    expect(row.earlier.map((entry) => entry.line)).toEqual([
+      "Approved by Aisha, 26 Nov 2026, 09:10 Dubai time",
+    ]);
+  });
+});

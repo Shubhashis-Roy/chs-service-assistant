@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import type {
   ReviewGroupView,
@@ -62,21 +62,9 @@ const URGENCY_STYLE: Record<string, string> = {
   monitor: "bg-neutral-200 text-neutral-700",
 };
 
-const REVIEWER_KEY = "chs.review.reviewer";
-
 interface ViewResponse {
   view?: ReviewView | null;
   error?: string;
-}
-
-function readName(): string {
-  return window.localStorage.getItem(REVIEWER_KEY) ?? "";
-}
-
-/** Another tab typing a different name should not leave this one stale. */
-function subscribeToStorage(onChange: () => void): () => void {
-  window.addEventListener("storage", onChange);
-  return () => window.removeEventListener("storage", onChange);
 }
 
 function money(value: number, currency: string): string {
@@ -107,7 +95,7 @@ export default function ReviewPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [typedName, setTypedName] = useState<string | null>(null);
+  const [reviewer, setReviewer] = useState("");
   const [ownerFilter, setOwnerFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [mode, setMode] = useState<"none" | "edit" | "reject">("none");
@@ -115,13 +103,10 @@ export default function ReviewPage() {
   const [reason, setReason] = useState("");
   const [working, setWorking] = useState(false);
 
-  // Remembered between visits. There is no login here, and a name typed again
-  // every morning is a name that stops being typed honestly. Read through
-  // useSyncExternalStore rather than an effect: localStorage is an external
-  // store, the server has no name to render, and a second tab changing it
-  // should show up here.
-  const rememberedName = useSyncExternalStore(subscribeToStorage, readName, () => "");
-  const reviewer = typedName ?? rememberedName;
+  // Deliberately not remembered, not even for the next job in the same list:
+  // a morning's jobs are split between people, and a name left in the box is
+  // a decision signed by whoever happened to review the one before it.
+  const named = reviewer.trim() !== "";
 
   const load = useCallback(
     (wanted?: string): Promise<void> =>
@@ -163,6 +148,7 @@ export default function ReviewPage() {
     setSelectedId(null);
     setMode("none");
     setReason("");
+    setReviewer("");
     setError(null);
   }, []);
 
@@ -171,6 +157,7 @@ export default function ReviewPage() {
     setMode("none");
     setDraft(group.decision?.editedText ?? group.draftText);
     setReason("");
+    setReviewer("");
     setError(null);
     setNotice(null);
   }
@@ -390,18 +377,6 @@ export default function ReviewPage() {
 
           <section className="flex flex-wrap items-end gap-3 rounded-lg border border-neutral-300 bg-white p-3">
             <label className="text-sm">
-              <span className="block text-xs text-neutral-600">Your name (reviewer)</span>
-              <input
-                value={reviewer}
-                onChange={(event) => {
-                  setTypedName(event.target.value);
-                  window.localStorage.setItem(REVIEWER_KEY, event.target.value);
-                }}
-                placeholder="e.g. Aisha"
-                className="mt-0.5 rounded border border-neutral-300 px-2 py-1 text-sm"
-              />
-            </label>
-            <label className="text-sm">
               <span className="block text-xs text-neutral-600">Owner</span>
               <select
                 value={ownerFilter}
@@ -511,6 +486,19 @@ export default function ReviewPage() {
                       <span className={`rounded px-2 py-0.5 text-xs ${STATUS_BADGE[group.status]}`}>
                         {group.statusLabel}
                       </span>
+                      {/* Who said so, on the row itself: a morning's jobs are
+                          split between people, and "approved" on its own does
+                          not say who to go back to. */}
+                      {group.decisionLine && (
+                        <span className="mt-1 block text-xs text-neutral-600">
+                          {group.decisionLine}
+                        </span>
+                      )}
+                      {group.decision?.reason && (
+                        <span className="block text-xs text-neutral-500">
+                          Reason: {group.decision.reason}
+                        </span>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -658,11 +646,27 @@ export default function ReviewPage() {
 
                 <section className="rounded-lg border border-neutral-300 bg-white p-4">
                   <h3 className="font-medium">How the money was worked out</h3>
+                  {/* One line per method. Nine meters held the same way is one
+                      finding; the per-meter figures are a click away. */}
                   <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-neutral-700">
-                    {selected.group.money.basis.map((line) => (
+                    {selected.moneyBasis.summary.map((line) => (
                       <li key={line}>{line}</li>
                     ))}
                   </ul>
+                  {selected.moneyBasis.perMeter.length > 0 && (
+                    <details className="mt-2">
+                      <summary className="cursor-pointer text-sm text-neutral-600">
+                        Meter by meter ({selected.moneyBasis.perMeter.length})
+                      </summary>
+                      <ul className="mt-2 space-y-1 text-xs text-neutral-700">
+                        {selected.moneyBasis.perMeter.map((entry) => (
+                          <li key={entry.meterId}>
+                            <span className="font-mono">{entry.meterId}</span> — {entry.line}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
                   <details className="mt-3">
                     <summary className="cursor-pointer text-sm text-neutral-600">
                       Assumptions behind every figure on this page
@@ -734,9 +738,8 @@ export default function ReviewPage() {
                 {selected.decision && (
                   <section className="rounded-lg border border-neutral-300 bg-white p-4">
                     <h3 className="font-medium">Last decision</h3>
-                    <p className="mt-1 text-sm text-neutral-700">
-                      {selected.statusLabel} by {selected.decision.reviewer} at{" "}
-                      {selected.decision.at}.
+                    <p className="mt-1 text-sm font-medium text-neutral-800">
+                      {selected.decisionLine}
                     </p>
                     {selected.decision.reason && (
                       <p className="mt-1 text-sm text-neutral-700">
@@ -759,6 +762,31 @@ export default function ReviewPage() {
                         </details>
                       </>
                     )}
+                    {selected.earlier.length > 0 && (
+                      <details className="mt-3">
+                        <summary className="cursor-pointer text-xs text-neutral-600">
+                          Earlier decisions on this job ({selected.earlier.length})
+                        </summary>
+                        <ul className="mt-2 space-y-2 text-xs text-neutral-700">
+                          {selected.earlier.map((entry) => (
+                            <li key={entry.seq} className="border-l-2 border-neutral-200 pl-2">
+                              <span className="block">{entry.line}</span>
+                              {entry.reason && (
+                                <span className="block text-neutral-500">
+                                  Reason: {entry.reason}
+                                </span>
+                              )}
+                              {entry.editedText && (
+                                <pre className="mt-1 overflow-x-auto rounded bg-neutral-50 p-2 whitespace-pre-wrap">
+                                  {entry.editedText}
+                                </pre>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+
                     <p className="mt-2 text-xs text-neutral-500">
                       A decision can be changed. The earlier one is kept in review.json.
                     </p>
@@ -771,11 +799,31 @@ export default function ReviewPage() {
                     Recorded against your name and the time. Nothing is sent either way.
                   </p>
 
+                  {/* The name belongs to the decision, not to the session: it
+                      sits on the job, next to the buttons, and starts empty
+                      every time one is opened. */}
+                  <label className="mt-3 block text-sm font-medium" htmlFor="reviewer">
+                    Your name
+                  </label>
+                  <input
+                    id="reviewer"
+                    value={reviewer}
+                    onChange={(event) => setReviewer(event.target.value)}
+                    placeholder="e.g. Aisha"
+                    aria-describedby="reviewer-hint"
+                    className="mt-1 w-full max-w-xs rounded border border-neutral-300 px-2 py-1 text-sm"
+                  />
+                  <p id="reviewer-hint" className="mt-1 text-xs text-neutral-500">
+                    {named
+                      ? "This job's decision will be recorded in your name."
+                      : "Type your name to approve, edit or reject this job. Jobs are reviewed by different people, so it is not carried over."}
+                  </p>
+
                   {mode === "none" && (
                     <div className="mt-3 flex flex-wrap gap-2">
                       <button
                         type="button"
-                        disabled={working}
+                        disabled={working || !named}
                         onClick={() => void decide("approve")}
                         className="rounded px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50"
                         style={{ background: BRAND }}
@@ -822,7 +870,7 @@ export default function ReviewPage() {
                       <div className="flex gap-2">
                         <button
                           type="button"
-                          disabled={working}
+                          disabled={working || !named}
                           onClick={() => void decide("edit")}
                           className="rounded px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50"
                           style={{ background: BRAND }}
@@ -856,7 +904,7 @@ export default function ReviewPage() {
                       <div className="flex gap-2">
                         <button
                           type="button"
-                          disabled={working}
+                          disabled={working || !named}
                           onClick={() => void decide("reject")}
                           className="rounded bg-red-700 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50"
                         >
